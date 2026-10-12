@@ -16,6 +16,11 @@ import type {
   Page,
   PolishedText,
   RecognitionModel,
+  SummaryDetail,
+  SummaryDocument,
+  SummaryOptionCatalog,
+  SummaryOptions,
+  SummaryStatus,
   UpdateProgress,
   UpdateState,
 } from '../types'
@@ -54,12 +59,12 @@ export const api = {
   health: () => request<{ status: string; name: string; version: string }>('/api/health'),
   jobs: (params: { standalone?: boolean; status?: string[]; limit?: number; cursor?: string | null } = {}) =>
     request<Page<Job>>(`/api/jobs${queryString(params)}`),
-  createJob: (payload: { source_type: 'url' | 'file'; source: string; mode: string; model_id?: string | null; prefer_subtitle?: boolean }) =>
+  createJob: (payload: { source_type: 'url' | 'file'; source: string; mode: string; model_id?: string | null; prefer_subtitle?: boolean; summary_options: SummaryOptions }) =>
     request<Job>('/api/jobs', { method: 'POST', body: JSON.stringify(payload) }),
-  preflightBatch: (sources: string[]) =>
+  preflightBatch: (sources: string[], summaryOptions: SummaryOptions) =>
     request<JobBatchPreflight>('/api/job-batches/preflight', {
       method: 'POST',
-      body: JSON.stringify({ sources }),
+      body: JSON.stringify({ sources, summary_options: summaryOptions }),
     }),
   createBatch: (payload: {
     title?: string
@@ -68,6 +73,7 @@ export const api = {
     model_id?: string | null
     prefer_subtitle?: boolean
     client_request_id: string
+    summary_options: SummaryOptions
   }) => request<JobBatchDetail>('/api/job-batches', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -84,10 +90,17 @@ export const api = {
     request<JobBatchDetail>(`/api/job-batches/${id}/cancel`, { method: 'POST' }),
   retryFailedBatch: (id: string) =>
     request<JobBatchDetail>(`/api/job-batches/${id}/retry-failed`, { method: 'POST' }),
-  uploadJob: async (file: File, mode: string, modelId?: string | null, preferSubtitle = false) => {
+  uploadJob: async (
+    file: File,
+    mode: string,
+    modelId: string | null | undefined,
+    preferSubtitle: boolean,
+    summaryOptions: SummaryOptions,
+  ) => {
     const form = new FormData()
     form.append('file', file)
     form.append('mode', mode)
+    form.append('summary_options', JSON.stringify(summaryOptions))
     if (modelId) form.append('model_id', modelId)
     form.append('prefer_subtitle', String(preferSubtitle))
     const response = await fetch('/api/jobs/upload', { method: 'POST', body: form })
@@ -138,8 +151,37 @@ export const api = {
   /** 恢复原始分段：用识别原文重建「一行一句」的分段。 */
   restoreLines: (id: string) =>
     request<DocumentDetail>(`/api/documents/${id}/restore-lines`, { method: 'POST' }),
-  exportUrl: (id: string, format: 'txt' | 'srt' | 'vtt' | 'json') =>
+  exportUrl: (id: string, format: 'txt' | 'srt' | 'vtt' | 'json' | 'docx' | 'pdf') =>
     `/api/documents/${id}/export?format=${format}`,
+  /** 总结相关的接口：选项目录、Key 状态、文档列表与编辑、导出、重新生成。 */
+  summaryOptions: () => request<SummaryOptionCatalog>('/api/summary-options'),
+  summaryStatus: () => request<SummaryStatus>('/api/summary-status'),
+  summaries: (params: { q?: string; doc_type?: string; limit?: number; cursor?: string | null } = {}) =>
+    request<Page<SummaryDocument>>(`/api/summaries${queryString(params)}`),
+  summary: (id: string) => request<SummaryDetail>(`/api/summaries/${id}`),
+  saveSummaryContent: (id: string, html: string) =>
+    request<SummaryDetail>(`/api/summaries/${id}/content`, {
+      method: 'PUT',
+      body: JSON.stringify({ html }),
+    }),
+  renameSummary: (id: string, title: string) =>
+    request<SummaryDetail>(`/api/summaries/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ title }),
+    }),
+  deleteSummary: (id: string) =>
+    request<{ id: string; removed: boolean }>(`/api/summaries/${id}`, { method: 'DELETE' }),
+  /** 换一套选项重新生成：产出新文档，旧稿保留。 */
+  regenerateSummary: (id: string, summaryOptions: SummaryOptions) =>
+    request<Job>(`/api/summaries/${id}/regenerate`, {
+      method: 'POST',
+      body: JSON.stringify({ summary_options: summaryOptions }),
+    }),
+  /** 只重跑总结：文案已经在库里，不重新下载也不重新识别。 */
+  retrySummary: (jobId: string) =>
+    request<Job>(`/api/jobs/${jobId}/retry-summary`, { method: 'POST' }),
+  summaryExportUrl: (id: string, format: 'docx' | 'pdf') =>
+    `/api/summaries/${id}/export?format=${format}`,
   /** 原始音轨的播放地址；未保留时该地址返回 404。 */
   mediaUrl: (id: string) => `/api/documents/${id}/media`,
   /** 来源作品封面图；没有封面时该地址返回 404。 */

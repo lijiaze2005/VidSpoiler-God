@@ -31,6 +31,10 @@ export interface Job {
   message: string
   error_code: string | null
   error_message: string | null
+  /** 这条任务生成的总结文档 id；还没生成或生成失败时为空。 */
+  summary_id: string | null
+  /** 端到端剩余时间预估（秒）；任务已结束或算不出来时为空。 */
+  remaining_seconds: number | null
   created_at: string
   updated_at: string
 }
@@ -53,6 +57,11 @@ export interface JobBatchPreflight {
   unsupported_count: number
   can_submit: boolean
   items: JobBatchPreflightItem[]
+  /** 提交前只能粗估：还不知道视频时长，界面要标明「解析后会更新」。 */
+  estimate: { total_seconds: number; total_high_seconds: number }
+  estimated_tokens: number
+  summary_ready: boolean
+  summary_error: string | null
 }
 
 export interface JobBatch {
@@ -322,4 +331,71 @@ export interface ModelCatalog {
   engines: EngineStatus[]
   models: RecognitionModel[]
   active_tasks: InstallProgress[]
+}
+
+export interface SummaryOptionChoice {
+  id: string
+  label: string
+  hint: string
+}
+
+export interface SummaryOptionGroup {
+  id: 'doc_type' | 'sections' | 'detail' | 'timestamps' | 'tone' | 'language' | 'extras'
+  label: string
+  kind: 'single' | 'multi'
+  choices: SummaryOptionChoice[]
+  default: string[]
+}
+
+export interface SummaryOptionCatalog {
+  groups: SummaryOptionGroup[]
+  defaults: Record<string, string | string[]>
+  /** 文档类型 → 默认章节骨架；换类型时界面据此重置章节。 */
+  default_sections: Record<string, string[]>
+  labels: { doc_type: Record<string, string>; sections: Record<string, string> }
+}
+
+/** 提交任务或重新生成时传给后端的选项；字段名与后端一一对应。 */
+export interface SummaryOptions {
+  doc_type: string
+  sections: string[]
+  detail: string
+  timestamps: string
+  tone: string
+  language: string
+  extras: string[]
+}
+
+export interface SummaryStatus {
+  ready: boolean
+  model: string
+  /** .env.local 的绝对路径：没配 Key 时直接告诉用户去哪儿填。 */
+  env_file: string
+  message: string
+}
+
+export interface SummaryDocument {
+  id: string
+  document_id: string
+  title: string
+  doc_type: string
+  status: 'generating' | 'ready' | 'failed'
+  model: string | null
+  chunk_count: number
+  prompt_tokens: number
+  completion_tokens: number
+  duration_seconds: number
+  error_code: string | null
+  error_message: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface SummaryDetail extends SummaryDocument {
+  content_html: string
+  content_markdown: string
+  options: SummaryOptions
+  /** 来源文案的标题与平台，导出时写进页脚。 */
+  document_title: string
+  platform: string
 }

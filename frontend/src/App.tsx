@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { HashRouter, Route, Routes } from 'react-router-dom'
 
 import { AppShell } from './components/AppShell'
@@ -7,7 +8,14 @@ import { JobsPage } from './pages/JobsPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { ModelsPage } from './pages/ModelsPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { SummariesPage } from './pages/SummariesPage'
 import { WorkbenchPage } from './pages/WorkbenchPage'
+
+// 富文本编辑器（TipTap）只在打开总结稿时才需要，单独切一个包，
+// 不要让它的体积压在首屏上
+const SummaryEditorPage = lazy(() =>
+  import('./pages/SummaryEditorPage').then((module) => ({ default: module.SummaryEditorPage })),
+)
 
 export default function App() {
   return (
@@ -15,6 +23,7 @@ export default function App() {
       <Routes>
         <Route element={<AppShell />}>
           <Route index element={<WorkbenchPage />} />
+          <Route path="summaries" element={<SummariesPage />} />
           <Route path="library" element={<LibraryPage />} />
           <Route path="jobs" element={<JobsPage />} />
           <Route path="models" element={<ModelsPage />} />
@@ -22,6 +31,14 @@ export default function App() {
           <Route path="settings" element={<SettingsPage />} />
         </Route>
         <Route path="documents/:id" element={<EditorPage />} />
+        <Route
+          path="summaries/:id"
+          element={
+            <Suspense fallback={<p className="batch-preflight pending">正在加载编辑器…</p>}>
+              <SummaryEditorPage />
+            </Suspense>
+          }
+        />
       </Routes>
     </HashRouter>
   )

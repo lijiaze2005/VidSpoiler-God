@@ -17,6 +17,7 @@ import type { AppSettings, UpdateState } from '../types'
 
 const navigation = [
   { to: '/', label: '工作台', icon: Plus },
+  { to: '/summaries', label: '总结文档', icon: FileText },
   { to: '/library', label: '文案库', icon: Library },
   { to: '/jobs', label: '任务队列', icon: ListTodo },
   { to: '/models', label: '模型管理', icon: Cpu },

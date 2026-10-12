@@ -177,7 +177,7 @@ export function EditorPage() {
     else setActionMessage(message)
   }
 
-  async function download(format: 'txt' | 'srt' | 'vtt' | 'json') {
+  async function download(format: 'txt' | 'srt' | 'vtt' | 'json' | 'docx' | 'pdf') {
     if (!document) return
     setExporting(format)
     setActionError('')
@@ -186,7 +186,11 @@ export function EditorPage() {
       const current = await persistDocument()
       if (!current) return
       const response = await fetch(api.exportUrl(current.id, format))
-      if (!response.ok) throw new Error(`导出失败（${response.status}）`)
+    if (!response.ok) {
+      // 后端会带上具体原因（例如没找到浏览器无法生成 PDF），照原样给用户看
+      const body = (await response.json().catch(() => null)) as { detail?: string } | null
+      throw new Error(body?.detail ?? `导出失败（${response.status}）`)
+    }
       const blobUrl = URL.createObjectURL(await response.blob())
       const anchor = window.document.createElement('a')
       anchor.href = blobUrl
@@ -508,7 +512,7 @@ export function EditorPage() {
           <h2>文案信息</h2>
           <div className="inspector-block"><span>原视频时长</span><strong>{duration(document.duration_seconds)}</strong><small>用于估算校对所需时间</small></div>
           <div className="inspector-block"><span>识别原文</span><strong>已保留</strong><small>导出 JSON 时会附带识别原文，方便对比改动前后</small></div>
-          <div className="inspector-block"><span>导出格式</span><div className="format-chips">{(['txt', 'srt', 'vtt', 'json'] as const).map((format) => <button key={format} type="button" onClick={() => void download(format)} disabled={Boolean(exporting)}>{exporting === format ? '…' : format.toUpperCase()}</button>)}</div></div>
+<div className="inspector-block"><span>导出格式</span><div className="format-chips">{(['txt', 'srt', 'vtt', 'json', 'docx', 'pdf'] as const).map((format) => <button key={format} type="button" onClick={() => void download(format)} disabled={Boolean(exporting)}>{exporting === format ? '…' : format.toUpperCase()}</button>)}</div></div>
         </aside>
       </div>
     </div>

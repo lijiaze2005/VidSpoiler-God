@@ -1,4 +1,4 @@
-import { AlertTriangle, Ban, ChevronDown, ChevronRight, ChevronUp, Cpu, ListTodo, LoaderCircle, Pause, Play, RotateCcw } from 'lucide-react'
+import { AlertTriangle, Ban, ChevronDown, ChevronRight, ChevronUp, Cpu, ListTodo, LoaderCircle, Pause, Play, RefreshCw, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 
@@ -29,6 +29,12 @@ const createdAtFormatter = new Intl.DateTimeFormat('zh-CN', {
   minute: '2-digit',
   hour12: false,
 })
+
+/** 剩余时间预估：只到分钟，且不假装精确。 */
+function remainingLabel(seconds: number) {
+  if (seconds < 60) return '不到 1 分钟'
+  return `约 ${Math.round(seconds / 60)} 分钟`
+}
 
 /** 每页条数：队列是流水列表，一页够看一屏历史即可。 */
 const PAGE_SIZE = 20
@@ -205,6 +211,20 @@ export function JobsPage() {
       void refresh()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '重新提取失败，请稍后再试')
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  // 总结失败时文案还在，只重跑总结阶段，不用重新下载与识别
+  async function retrySummary(id: string) {
+    setBusyId(id)
+    setError('')
+    try {
+      await api.retrySummary(id)
+      void refresh()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '重试生成总结失败，请稍后再试')
     } finally {
       setBusyId('')
     }
@@ -444,6 +464,8 @@ export function JobsPage() {
           const cancellable = job.status === 'queued' || job.status === 'running'
           // 失败或取消的任务给一键重试，省去回工作台重新粘贴链接
           const retryable = job.status === 'failed' || job.status === 'cancelled'
+          // 总结阶段的失败单独给入口：文案已经有了，重新提取是浪费
+          const summaryFailed = job.status === 'failed' && Boolean(job.error_code?.startsWith('SUMMARY_'))
           // 识别完、有文案的任务整行可点，直接打开预览；其余行不接受点击
           const documentId = job.status === 'completed' ? job.document_id : null
           return (
@@ -493,6 +515,9 @@ export function JobsPage() {
                       : ''}
                   </span>
                   {job.status !== 'completed' && <span className="job-meta-stage">阶段：{stageLabels[job.stage] ?? job.stage}</span>}
+                  {cancellable && job.remaining_seconds ? (
+                    <span className="job-meta-eta">预计还需 {remainingLabel(job.remaining_seconds)}</span>
+                  ) : null}
                   {job.model_name && (
                     <span className="job-model" title={job.model_name}>
                       <Cpu size={13} />
@@ -504,6 +529,9 @@ export function JobsPage() {
                   {/* 卡片整行可点，行内按钮要把点击拦下来，别顺手把文案也打开了 */}
                   {retryable && (
                     <button className="text-button" type="button" onClick={(event) => { event.stopPropagation(); void retry(job.id) }} disabled={busyId === job.id}><RotateCcw size={15} /> 重新提取</button>
+                  )}
+                  {summaryFailed && (
+                    <button className="text-button" type="button" onClick={(event) => { event.stopPropagation(); void retrySummary(job.id) }} disabled={busyId === job.id}><RefreshCw size={15} /> 重试生成总结</button>
                   )}
                   {cancellable && (
                     <button className="text-button danger" type="button" onClick={(event) => { event.stopPropagation(); void cancel(job.id) }} disabled={busyId === job.id}><Ban size={15} /> 取消任务</button>

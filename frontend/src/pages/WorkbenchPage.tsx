@@ -7,7 +7,13 @@ import { DocumentPreviewModal } from '../components/DocumentPreviewModal'
 import { PlatformBadge } from '../components/PlatformBadge'
 import { TaskExecution } from '../components/TaskExecution'
 import { api } from '../lib/api'
+import {
+  defaultSummaryOptions,
+  SummaryOptionsPanel,
+  useSummaryCatalog,
+} from '../components/SummaryOptionsPanel'
 import { jobDisplayTitle } from '../lib/jobDisplay'
+import type { SummaryOptions, SummaryStatus } from '../types'
 import { isRunningBatch } from '../lib/jobBatch'
 import { shortModelName } from '../lib/labels'
 import type { DocumentSummary, DocumentTitle, Job, JobBatch, JobBatchDetail, JobBatchPreflight, ModelCatalog, RecognitionModel } from '../types'
@@ -66,6 +72,11 @@ export function WorkbenchPage() {
   const [recentBatches, setRecentBatches] = useState<JobBatch[]>([])
   // 当前展示的批次详情：批量执行时右栏要逐条显示子任务，只有 id 看不到每条的状态
   const [batchDetail, setBatchDetail] = useState<JobBatchDetail | null>(null)
+  // 总结是必做步骤：提交前就把要求勾好，提取完成会自动生成总结文档
+  const { catalog: summaryCatalog, error: summaryCatalogError } = useSummaryCatalog()
+  const [summaryOptions, setSummaryOptions] = useState<SummaryOptions>(() => defaultSummaryOptions(null))
+  const [summaryStatus, setSummaryStatus] = useState<SummaryStatus | null>(null)
+  const [singleEstimate, setSingleEstimate] = useState<{ total: number; high: number; tokens: number } | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -134,13 +145,37 @@ export function WorkbenchPage() {
     const timer = window.setTimeout(() => {
       setPreflighting(true)
       setPreflightError('')
-      void api.preflightBatch(sources)
+      void api.preflightBatch(sources, summaryOptions)
         .then((result) => active && setBatchPreflight(result))
         .catch((reason: Error) => active && setPreflightError(reason.message))
         .finally(() => active && setPreflighting(false))
     }, 350)
     return () => { active = false; window.clearTimeout(timer) }
-  }, [batchSource, captureMode])
+  }, [batchSource, captureMode, summaryOptions])
+
+  // 单条模式也先问一次预检：提交前就能给出粗估耗时与 token 量
+  useEffect(() => {
+    if (captureMode !== 'single') return
+    const value = source.trim()
+    if (!value) {
+      setSingleEstimate(null)
+      return
+    }
+    let active = true
+    const timer = window.setTimeout(() => {
+      void api.preflightBatch([value], summaryOptions)
+        .then((result) => {
+          if (!active) return
+          setSingleEstimate({
+            total: result.estimate?.total_seconds ?? 0,
+            high: result.estimate?.total_high_seconds ?? 0,
+            tokens: result.estimated_tokens,
+          })
+        })
+        .catch(() => active && setSingleEstimate(null))
+    }, 700)
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [captureMode, source, summaryOptions])
 
   function selectCaptureMode(next: 'single' | 'batch') {
     setCaptureMode(next)
@@ -181,9 +216,43 @@ export function WorkbenchPage() {
   const readyModels = models.filter((item) => item.state === 'ready')
   const selectedModel = models.find((item) => item.id === modelId)
 
+  useEffect(() => {
+    api.summaryStatus().then(setSummaryStatus).catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    if (!summaryCatalog) return
+    // 选项目录到位后补上默认值（首屏渲染时目录还没回来）
+    setSummaryOptions((current) =>
+      current.sections.length ? current : defaultSummaryOptions(summaryCatalog),
+    )
+  }, [summaryCatalog])
+
+  const estimateText = (() => {
+    const total = captureMode === 'batch' ? batchPreflight?.estimate?.total_seconds : singleEstimate?.total
+    const high = captureMode === 'batch' ? batchPreflight?.estimate?.total_high_seconds : singleEstimate?.high
+    if (!total) return null
+    const tokens = captureMode === 'batch' ? batchPreflight?.estimated_tokens ?? 0 : singleEstimate?.tokens ?? 0
+    const minutes = (value: number) => Math.max(1, Math.round(value / 60))
+    const tokenText = tokens ? ` · 约 ${(tokens / 10000).toFixed(1)} 万 token` : ''
+    return `预计约 ${minutes(total)}～${minutes(high || total)} 分钟${tokenText}（粗估，解析出时长后会更新）`
+  })()
+
   function submitMode() {
     // mode 只是给旧逻辑的兜底值，后端会按所选的模型推导
     return modelId.startsWith('faster-whisper') ? 'accurate' : 'fast'
+  }
+
+  // 没配 DeepSeek Key 时提交必然失败，直接把入口拦住并说清去哪儿填
+  const summaryBlocked = summaryStatus !== null && !summaryStatus.ready
+
+  function confirmSummaryPrivacy() {
+    if (window.localStorage.getItem('vtw:summary-privacy') === 'yes') return true
+    const ok = window.confirm(
+      '总结文档由 DeepSeek 生成：这次的转写稿文本会发送给该服务。\n音视频、Cookie 与平台凭据仍然只留在本机。\n\n继续提交？',
+    )
+    if (ok) window.localStorage.setItem('vtw:summary-privacy', 'yes')
+    return ok
   }
 
   function togglePreferSubtitle(next: boolean) {
@@ -195,8 +264,10 @@ export function WorkbenchPage() {
   async function submit(event: FormEvent) {
     event.preventDefault()
     const sources = batchLines(batchSource)
+    if (summaryBlocked) return
     if (captureMode === 'single' && !source.trim()) return
     if (captureMode === 'batch' && (!batchPreflight?.can_submit || sources.length === 0)) return
+    if (!confirmSummaryPrivacy()) return
     setSubmitting(true)
     setError('')
     setNotice('')
@@ -210,6 +281,7 @@ export function WorkbenchPage() {
           model_id: modelId || null,
           prefer_subtitle: preferSubtitle,
           client_request_id: crypto.randomUUID(),
+          summary_options: summaryOptions,
         })
         setJobs((current) => [...created.jobs, ...current].slice(0, 4))
         setFocusedJobId(created.jobs[0]?.id ?? '')
@@ -225,6 +297,7 @@ export function WorkbenchPage() {
         mode: submitMode(),
         model_id: modelId || null,
         prefer_subtitle: preferSubtitle,
+        summary_options: summaryOptions,
       })
       setJobs((current) => [created, ...current].slice(0, 4))
       setFocusedJobId(created.id)
@@ -245,7 +318,13 @@ export function WorkbenchPage() {
     setError('')
     setNotice('')
     try {
-      const created = await api.uploadJob(file, submitMode(), modelId || null, preferSubtitle)
+      const created = await api.uploadJob(
+        file,
+        submitMode(),
+        modelId || null,
+        preferSubtitle,
+        summaryOptions,
+      )
       setJobs((current) => [created, ...current].slice(0, 4))
       setFocusedJobId(created.id)
       setNotice(`“${file.name}”已加入队列。`)
@@ -315,6 +394,11 @@ export function WorkbenchPage() {
           </button>
         </div>
         <form onSubmit={submit}>
+          {summaryBlocked && summaryStatus && (
+            <p className="batch-preflight issues" role="alert">
+              <TriangleAlert size={15} /> {summaryStatus.message}
+            </p>
+          )}
           {captureMode === 'single' ? (
             <>
               <label className="sr-only" htmlFor="source-url">视频链接或分享文案</label>
@@ -330,7 +414,7 @@ export function WorkbenchPage() {
                   autoComplete="off"
                   required
                 />
-                <button className="primary-button" type="submit" disabled={submitting || !source.trim()}>
+                <button className="primary-button" type="submit" disabled={submitting || summaryBlocked || !source.trim()}>
                   {submitting ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}
                   {submitting ? '正在提交' : '开始提取'}
                 </button>
@@ -351,7 +435,7 @@ export function WorkbenchPage() {
                 <button
                   className="primary-button"
                   type="submit"
-                  disabled={submitting || preflighting || !batchPreflight?.can_submit}
+                  disabled={submitting || preflighting || summaryBlocked || !batchPreflight?.can_submit}
                 >
                   {submitting ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}
                   {submitting ? '正在创建批次' : `开始批量提取${batchPreflight?.can_submit ? `（${batchPreflight.valid_count}）` : ''}`}
@@ -375,8 +459,19 @@ export function WorkbenchPage() {
                 <p className="batch-preflight issues" role="alert"><TriangleAlert size={15} /> 单个批次最多 50 条，请拆成多个批次提交。</p>
               )}
               {preflightError && <p className="batch-preflight issues" role="alert"><TriangleAlert size={15} /> {preflightError}</p>}
+              {batchPreflight?.summary_error && (
+                <p className="batch-preflight issues" role="alert"><TriangleAlert size={15} /> {batchPreflight.summary_error}</p>
+              )}
             </div>
           )}
+          <SummaryOptionsPanel
+            value={summaryOptions}
+            onChange={setSummaryOptions}
+            catalog={summaryCatalog}
+            error={summaryCatalogError}
+            estimate={estimateText}
+            disabled={submitting || uploading}
+          />
           <div className="capture-options">
             <details className="model-picker-disclosure">
               <summary><span>识别模型</span><strong>{selectedModel ? shortModelName(selectedModel.name) : '尚未选择'}</strong><small>更换</small></summary>
@@ -415,7 +510,7 @@ export function WorkbenchPage() {
               onChange={upload}
             />
             {captureMode === 'single' ? (
-              <button className="file-button" type="button" onClick={() => fileInput.current?.click()} disabled={uploading}>
+              <button className="file-button" type="button" onClick={() => fileInput.current?.click()} disabled={uploading || summaryBlocked}>
                 {uploading ? <LoaderCircle className="spin" size={16} /> : <FileUp size={16} />}
                 {uploading ? '正在导入' : '导入本地文件'}
               </button>
