@@ -146,7 +146,9 @@ def test_summary_search_and_filter():
 
 def test_summary_delete_returns_204():
     summary_id = _seed_summary()
-    assert client.delete(f"/api/summaries/{summary_id}").status_code == 204
+    removed = client.delete(f"/api/summaries/{summary_id}")
+    assert removed.status_code == 200
+    assert removed.json() == {"id": summary_id, "removed": True}
     assert client.get(f"/api/summaries/{summary_id}").status_code == 404
 
 

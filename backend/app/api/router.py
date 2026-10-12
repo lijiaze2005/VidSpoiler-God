@@ -93,6 +93,7 @@ from app.schemas import (
     SettingPatch,
     SummaryContentWrite,
     SummaryDetail,
+    SummaryOptionsPayload,
     SummaryRead,
     SummaryRegenerateRequest,
     SummaryStatusRead,
@@ -283,9 +284,18 @@ async def upload_job(
     mode: Annotated[str, Form()] = "auto",
     model_id: Annotated[str | None, Form()] = None,
     prefer_subtitle: Annotated[bool, Form()] = True,
+    summary_options: Annotated[str | None, Form()] = None,
 ) -> Job:
     original_name = file.filename or "media"
     ensure_summary_ready()
+    try:
+        options_payload = (
+            SummaryOptionsPayload.model_validate_json(summary_options)
+            if summary_options
+            else SummaryOptionsPayload()
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"总结选项不合法：{exc}") from exc
     suffix = Path(original_name).suffix.lower()
     if suffix not in ALLOWED_MEDIA_SUFFIXES:
         raise HTTPException(status_code=400, detail="不支持此文件格式")
@@ -315,6 +325,7 @@ async def upload_job(
                 mode=mode,
                 model_id=validated_model_id(model_id),
                 prefer_subtitle=prefer_subtitle,
+                summary_options=options_payload,
             ),
         )
     except Exception:
@@ -952,8 +963,8 @@ def update_summary_title(
     return _summary_payload(session, summary)
 
 
-@router.delete("/summaries/{summary_id}", status_code=status.HTTP_204_NO_CONTENT)
-def remove_summary(summary_id: str, session: SessionDep) -> Response:
+@router.delete("/summaries/{summary_id}")
+def remove_summary(summary_id: str, session: SessionDep) -> dict[str, str | bool]:
     summary = _summary_or_404(session, summary_id)
     # 任务上的引用一并清掉，免得留下指向已删文档的悬空 id
     session.execute(
@@ -961,7 +972,7 @@ def remove_summary(summary_id: str, session: SessionDep) -> Response:
     )
     session.delete(summary)
     session.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return {"id": summary_id, "removed": True}
 
 
 @router.post(
