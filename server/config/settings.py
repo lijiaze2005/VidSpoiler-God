@@ -45,6 +45,8 @@ DEBUG = _env_bool("VTW_SERVER_DEBUG", True)
 ALLOWED_HOSTS = _env_list("VTW_SERVER_ALLOWED_HOSTS", "127.0.0.1,localhost")
 
 INSTALLED_APPS = [
+    # simpleui 必须排在 django.contrib.admin 前面才生效
+    "simpleui",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -147,4 +149,54 @@ SIGNUP_BONUS_MINUTES = int(os.getenv("VTW_SIGNUP_BONUS_MINUTES", "60"))
 
 # 数据库目录：SQLite 需要先有 var/ 目录
 (BASE_DIR / "var").mkdir(parents=True, exist_ok=True)
+
+# 后台主题：django-simpleui
+SIMPLEUI_HOME_TITLE = "视频总结助手"
+SIMPLEUI_HOME_ICON = "fas fa-file-lines"
+# 关掉首页的「快速操作」与「版本信息」面板，后台只留业务菜单
+SIMPLEUI_HOME_QUICK = False
+SIMPLEUI_HOME_INFO = False
+# 关闭 simpleui 自身的统计上报（默认会向外发请求，这里不开）
+SIMPLEUI_ANALYSIS = False
+SIMPLEUI_DEFAULT_THEME = "element-blue.css"
+# 侧边栏按业务分组，顺序与我们的实际使用一致
+SIMPLEUI_CONFIG = {
+    "system_keep": False,
+    # 注意：不要设置 menu_display —— 它的语义是「只显示列表里的菜单」，
+    # 给空列表会把侧边栏整个过滤空（踩过一次）。
+    "dynamic": False,
+    "menus": [
+        {
+            "name": "账号",
+            "icon": "fas fa-user-shield",
+            "models": [
+                {"name": "用户", "url": "/admin/accounts/user/", "icon": "fas fa-users"},
+                {"name": "登录凭证", "url": "/admin/accounts/authtoken/", "icon": "fas fa-key"},
+            ],
+        },
+        {
+            "name": "云端数据",
+            "icon": "fas fa-cloud",
+            "models": [
+                {
+                    "name": "文案（云端副本）",
+                    "url": "/admin/sync/clouddocument/",
+                    "icon": "fas fa-file-lines",
+                },
+                {
+                    "name": "总结文档（云端副本）",
+                    "url": "/admin/sync/cloudsummary/",
+                    "icon": "fas fa-file-signature",
+                },
+            ],
+        },
+        {
+            "name": "同步记录",
+            "icon": "fas fa-rotate",
+            "models": [
+                {"name": "同步记录", "url": "/admin/sync/synclog/", "icon": "fas fa-list-check"},
+            ],
+        },
+    ],
+}
 

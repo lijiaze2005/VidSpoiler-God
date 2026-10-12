@@ -5,6 +5,8 @@ description = "账号、计费与云端同步的服务端（Django）"
 requires-python = ">=3.11,<3.13"
 dependencies = [
   "django>=5.1,<6",
+  # 后台界面主题（简洁风格，中文友好）
+  "django-simpleui>=2025.1",
   "djangorestframework>=3.15,<4",
   # 部署到云主机时用 PostgreSQL；本地开发不需要
   "gunicorn>=23,<24; sys_platform != 'win32'",
