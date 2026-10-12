@@ -18,7 +18,10 @@ def test_defaults_and_ready_flag(monkeypatch):
     assert settings.deepseek_ready is False
 
 
-def test_reads_from_env_file(tmp_path):
+def test_reads_from_env_file(tmp_path, monkeypatch):
+    # 环境变量优先于 .env.local，这里先清掉 conftest 为提交入口准备的假 Key
+    monkeypatch.delenv("VTW_DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("VTW_DEEPSEEK_MODEL", raising=False)
     env_file = tmp_path / ".env.local"
     env_file.write_text(
         "VTW_DEEPSEEK_API_KEY=sk-from-file\nVTW_DEEPSEEK_MODEL=deepseek-reasoner\n",

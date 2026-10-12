@@ -111,6 +111,10 @@ def _build_job(
         stage=JobStage.WAITING.value,
         progress=0,
         message="已加入本地任务队列",
+        # 选项在这里定稿成快照：以后选项目录改了，历史任务仍能还原当时的要求
+        summary_options=json.dumps(
+            payload.summary_options.to_options().as_dict(), ensure_ascii=False
+        ),
     )
 
 
@@ -409,6 +413,7 @@ def create_job_batch(
                     mode=payload.mode,
                     model_id=payload.model_id,
                     prefer_subtitle=payload.prefer_subtitle,
+                    summary_options=payload.summary_options,
                 ),
                 batch_position=position,
             )

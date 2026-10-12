@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.domain.summary_options import SummaryOptions, parse_summary_options
 
 T = TypeVar("T")
 
@@ -18,6 +20,29 @@ class Page(BaseModel, Generic[T]):
     next_cursor: str | None = None
 
 
+class SummaryOptionsPayload(BaseModel):
+    """提交任务与重新生成时用的总结选项。
+
+    字段缺省即用默认值；取值非法（比如文档类型拼错）直接 422，不等到生成时才失败。
+    """
+
+    doc_type: str = "general"
+    sections: list[str] | None = None
+    detail: str = "standard"
+    timestamps: str = "key"
+    tone: str = "neutral"
+    language: str = "zh"
+    extras: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_option_ids(self) -> SummaryOptionsPayload:
+        parse_summary_options(self.model_dump(exclude_none=True))
+        return self
+
+    def to_options(self) -> SummaryOptions:
+        return parse_summary_options(self.model_dump(exclude_none=True))
+
+
 class JobCreate(BaseModel):
     source_type: Literal["url", "file"]
     source: str = Field(min_length=1, max_length=4000)
@@ -26,6 +51,8 @@ class JobCreate(BaseModel):
     model_id: str | None = Field(default=None, max_length=64)
     # 是否优先使用平台字幕；关掉后跳过字幕，始终用所选模型重新转写。
     prefer_subtitle: bool = True
+    # 总结选项：这个版本里总结是必做步骤，所以没有「要不要总结」的开关
+    summary_options: SummaryOptionsPayload = Field(default_factory=SummaryOptionsPayload)
 
     @field_validator("source")
     @classmethod
@@ -58,12 +85,17 @@ class JobRead(BaseModel):
     message: str
     error_code: str | None
     error_message: str | None
+    # 生成出的总结文档 id；还没生成或生成失败时为空
+    summary_id: str | None = None
+    # 端到端剩余时间预估（秒）；任务已结束或算不出来时为空
+    remaining_seconds: float | None = None
     created_at: datetime
     updated_at: datetime
 
 
 class JobBatchPreflightRequest(BaseModel):
     sources: list[str] = Field(min_length=1, max_length=50)
+    summary_options: SummaryOptionsPayload = Field(default_factory=SummaryOptionsPayload)
 
 
 class JobBatchCreate(JobBatchPreflightRequest):
@@ -90,6 +122,61 @@ class JobBatchPreflightRead(BaseModel):
     unsupported_count: int
     can_submit: bool
     items: list[JobBatchPreflightItem]
+    # 提交时还不知道视频时长，所以给的是粗略区间（总秒数 + 上浮后的上限）
+    estimate: dict[str, float] = Field(default_factory=dict)
+    estimated_tokens: int = 0
+    # DeepSeek 是否可用：没配 Key 时 can_submit 会被压成 False 并给出原因
+    summary_ready: bool = True
+    summary_error: str | None = None
+
+
+class SummaryRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    document_id: str
+    title: str
+    doc_type: str
+    status: str
+    model: str | None = None
+    chunk_count: int
+    prompt_tokens: int
+    completion_tokens: int
+    duration_seconds: float
+    error_code: str | None = None
+    error_message: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class SummaryDetail(SummaryRead):
+    content_html: str
+    content_markdown: str
+    options: dict
+    # 来源信息：这份总结是从哪条文案生成的
+    document_title: str = ""
+    platform: str = "unknown"
+
+
+class SummaryContentWrite(BaseModel):
+    """富文本正文：编辑页保存的就是这段 HTML。"""
+
+    html: str = Field(min_length=1, max_length=2_000_000)
+
+
+class SummaryTitleWrite(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+
+
+class SummaryRegenerateRequest(BaseModel):
+    summary_options: SummaryOptionsPayload = Field(default_factory=SummaryOptionsPayload)
+
+
+class SummaryStatusRead(BaseModel):
+    ready: bool
+    model: str
+    env_file: str
+    message: str
 
 
 class JobBatchRead(BaseModel):

@@ -142,6 +142,12 @@ class Job(Base):
     document: Mapped[Document | None] = relationship(back_populates="jobs")
     batch: Mapped[JobBatch | None] = relationship(back_populates="jobs")
 
+    @property
+    def summary_id(self) -> str | None:
+        """接口里叫 summary_id 更顺，列名保持 summary_document_id 不动。"""
+
+        return self.summary_document_id
+
 
 class AppSetting(Base):
     __tablename__ = "app_settings"

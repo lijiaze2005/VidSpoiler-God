@@ -1,0 +1,167 @@
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import settings as app_settings
+from app.infrastructure.database import SessionLocal, init_database
+from app.infrastructure.models import Document, SummaryDocument
+from app.main import app
+
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _database():
+    """TestClient 不经 context manager 起不到 lifespan，这里显式建表。"""
+
+    init_database()
+
+
+def _seed_summary() -> str:
+    init_database()
+    with SessionLocal() as session:
+        document = Document(
+            title="示例视频",
+            platform="bilibili",
+            source_type="url",
+            source_value="https://example.com/v/1",
+            status="draft",
+        )
+        session.add(document)
+        session.flush()
+        summary = SummaryDocument(
+            document_id=document.id,
+            title="示例视频 · 会议与访谈纪要",
+            doc_type="meeting",
+            options=json.dumps({"doc_type": "meeting"}, ensure_ascii=False),
+            status="ready",
+            content_html="<h2>一句话摘要</h2><p>内容</p>",
+            content_markdown="## 一句话摘要\n内容",
+        )
+        session.add(summary)
+        session.commit()
+        return summary.id
+
+
+def test_summary_options_endpoint_lists_groups():
+    payload = client.get("/api/summary-options").json()
+    assert [group["id"] for group in payload["groups"]][:2] == ["doc_type", "sections"]
+    assert payload["defaults"]["doc_type"] == "general"
+
+
+def test_summary_status_reports_env_file():
+    payload = client.get("/api/summary-status").json()
+    assert payload["ready"] is True
+    assert payload["env_file"].endswith(".env.local")
+
+
+def test_job_creation_rejects_bad_options():
+    response = client.post(
+        "/api/jobs",
+        json={
+            "source_type": "url",
+            "source": "https://www.bilibili.com/video/BV1xx411c7mD",
+            "summary_options": {"doc_type": "not-a-type"},
+        },
+    )
+    assert response.status_code == 422
+    assert "doc_type" in response.text
+
+
+def test_job_creation_stores_option_snapshot():
+    response = client.post(
+        "/api/jobs",
+        json={
+            "source_type": "url",
+            "source": "https://www.bilibili.com/video/BV1xx411c7mD",
+            "summary_options": {"doc_type": "course", "detail": "deep"},
+        },
+    )
+    assert response.status_code == 201
+    assert response.json()["stage"] == "waiting"
+    with SessionLocal() as session:
+        job_id = response.json()["id"]
+        from app.infrastructure.models import Job
+
+        snapshot = json.loads(session.get(Job, job_id).summary_options)
+    assert snapshot["doc_type"] == "course"
+    assert snapshot["detail"] == "deep"
+    # 章节跟着文档类型走，快照里存的是最终骨架
+    assert "glossary" in snapshot["sections"]
+
+
+def test_submit_is_blocked_without_key(monkeypatch):
+    monkeypatch.setattr(app_settings, "deepseek_api_key", "")
+    response = client.post(
+        "/api/jobs",
+        json={"source_type": "url", "source": "https://www.bilibili.com/video/BV1xx411c7mD"},
+    )
+    assert response.status_code == 400
+    assert ".env.local" in response.text
+
+
+def test_preflight_returns_estimate_and_tokens():
+    payload = client.post(
+        "/api/job-batches/preflight",
+        json={"sources": ["https://www.bilibili.com/video/BV1xx411c7mD"]},
+    ).json()
+    assert payload["estimate"]["total_seconds"] > 0
+    assert payload["estimate"]["total_high_seconds"] >= payload["estimate"]["total_seconds"]
+    assert payload["estimated_tokens"] > 0
+    assert payload["summary_ready"] is True
+
+
+def test_summaries_list_and_detail():
+    summary_id = _seed_summary()
+    listing = client.get("/api/summaries").json()
+    assert any(item["id"] == summary_id for item in listing["items"])
+    detail = client.get(f"/api/summaries/{summary_id}").json()
+    assert detail["content_html"].startswith("<h2>")
+    assert detail["options"]["doc_type"] == "meeting"
+    assert detail["document_title"] == "示例视频"
+    assert detail["platform"] == "bilibili"
+
+
+def test_summary_content_and_title_update():
+    summary_id = _seed_summary()
+    updated = client.put(
+        f"/api/summaries/{summary_id}/content",
+        json={"html": "<h2>改写</h2><p>新内容</p>"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["content_html"] == "<h2>改写</h2><p>新内容</p>"
+    # Markdown 同步重算，搜索与导出都照它走
+    assert "改写" in updated.json()["content_markdown"]
+    renamed = client.put(f"/api/summaries/{summary_id}", json={"title": "新标题"})
+    assert renamed.json()["title"] == "新标题"
+
+
+def test_summary_search_and_filter():
+    _seed_summary()
+    assert client.get("/api/summaries", params={"q": "示例"}).json()["items"]
+    assert client.get("/api/summaries", params={"doc_type": "meeting"}).json()["items"]
+    assert client.get("/api/summaries", params={"doc_type": "course"}).json()["items"] == []
+
+
+def test_summary_delete_returns_204():
+    summary_id = _seed_summary()
+    assert client.delete(f"/api/summaries/{summary_id}").status_code == 204
+    assert client.get(f"/api/summaries/{summary_id}").status_code == 404
+
+
+def test_retry_summary_on_missing_job_returns_404():
+    assert client.post("/api/jobs/not-a-job/retry-summary").status_code == 404
+
+
+def test_regenerate_creates_queued_summary_job():
+    summary_id = _seed_summary()
+    response = client.post(
+        f"/api/summaries/{summary_id}/regenerate",
+        json={"summary_options": {"doc_type": "course", "detail": "deep"}},
+    )
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["status"] == "queued"
+    assert payload["stage"] == "summarizing"
+    assert payload["document_id"]

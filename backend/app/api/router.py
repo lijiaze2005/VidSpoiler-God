@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated
@@ -10,10 +11,17 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from app.application.estimate import EstimateBook, estimate_summary_tokens
 from app.application.exporters import export_document
-from app.application.pagination import MAX_PAGE_SIZE, InvalidCursor
+from app.application.pagination import (
+    DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
+    InvalidCursor,
+    fetch_page,
+)
 from app.application.services import (
     DEFAULT_AUTHOR_PAGE,
     DEFAULT_DOCUMENT_SORT,
@@ -54,14 +62,16 @@ from app.application.services import (
     serialize_job_batch,
     update_settings,
 )
+from app.application.summary_text import html_to_markdown
 from app.config import settings
-from app.domain import EngineUnavailableError, ModelNotFoundError
+from app.domain import EngineUnavailableError, JobStage, JobStatus, ModelNotFoundError
+from app.domain.summary_options import options_catalog
 from app.infrastructure.cover_store import cover_path
 from app.infrastructure.credential_store import all_status
 from app.infrastructure.database import get_session
 from app.infrastructure.media import tools_ready
 from app.infrastructure.model_catalog import require_spec
-from app.infrastructure.models import Document, Job, JobBatch
+from app.infrastructure.models import Document, Job, JobBatch, SummaryDocument
 from app.schemas import (
     AuthorPage,
     BodyWrite,
@@ -80,10 +90,33 @@ from app.schemas import (
     PolishRead,
     SegmentsReplace,
     SettingPatch,
+    SummaryContentWrite,
+    SummaryDetail,
+    SummaryRead,
+    SummaryRegenerateRequest,
+    SummaryStatusRead,
+    SummaryTitleWrite,
 )
 
 router = APIRouter(prefix="/api")
 SessionDep = Annotated[Session, Depends(get_session)]
+
+# 任务结束后不需要再报「还要等多久」
+ACTIVE_JOB_STATUSES = {JobStatus.QUEUED.value, JobStatus.RUNNING.value}
+
+
+def ensure_summary_ready() -> None:
+    """没配 DeepSeek Key 就不让提交：总结是必做步骤，提交了也只会白跑一趟。"""
+
+    if settings.deepseek_ready:
+        return
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"尚未配置 DeepSeek API Key：请在 {settings.env_file_path} 里填写 "
+            "VTW_DEEPSEEK_API_KEY 后重启应用"
+        ),
+    )
 
 
 def validated_model_id(model_id: str | None) -> str | None:
@@ -123,13 +156,32 @@ def health() -> dict[str, str]:
 def enqueue_job(payload: JobCreate, session: SessionDep) -> Job:
     if payload.source_type == "file":
         raise HTTPException(status_code=400, detail="本地文件必须通过文件选择器导入")
+    ensure_summary_ready()
     payload.model_id = validated_model_id(payload.model_id)
     return create_job(session, payload)
 
 
 @router.post("/job-batches/preflight", response_model=JobBatchPreflightRead)
-def preflight_batch(payload: JobBatchPreflightRequest) -> JobBatchPreflightRead:
-    return preflight_job_batch(payload.sources)
+def preflight_batch(payload: JobBatchPreflightRequest, session: SessionDep) -> JobBatchPreflightRead:
+    result = preflight_job_batch(payload.sources)
+    book = EstimateBook.from_session(session)
+    options = payload.summary_options.to_options()
+    valid = [item for item in result.items if item.status == "valid"]
+    estimates = [book.for_link(item.platform) for item in valid]
+    result.estimate = {
+        "total_seconds": round(sum(item.total for item in estimates), 1),
+        "total_high_seconds": round(sum(item.total * 1.4 for item in estimates), 1),
+    }
+    # 提交时还读不到真实时长与字数，按「短视频约 4000 字」估一个量级
+    result.estimated_tokens = len(valid) * estimate_summary_tokens("字" * 4000, options)
+    if not settings.deepseek_ready:
+        result.can_submit = False
+        result.summary_ready = False
+        result.summary_error = (
+            f"尚未配置 DeepSeek API Key：请在 {settings.env_file_path} 里填写 "
+            "VTW_DEEPSEEK_API_KEY 后重启应用"
+        )
+    return result
 
 
 @router.post(
@@ -138,6 +190,7 @@ def preflight_batch(payload: JobBatchPreflightRequest) -> JobBatchPreflightRead:
     status_code=status.HTTP_201_CREATED,
 )
 def enqueue_job_batch(payload: JobBatchCreate, session: SessionDep) -> JobBatchDetailRead:
+    ensure_summary_ready()
     payload.model_id = validated_model_id(payload.model_id)
     try:
         batch = create_job_batch(session, payload)
@@ -231,6 +284,7 @@ async def upload_job(
     prefer_subtitle: Annotated[bool, Form()] = True,
 ) -> Job:
     original_name = file.filename or "media"
+    ensure_summary_ready()
     suffix = Path(original_name).suffix.lower()
     if suffix not in ALLOWED_MEDIA_SUFFIXES:
         raise HTTPException(status_code=400, detail="不支持此文件格式")
@@ -287,7 +341,7 @@ def get_jobs(
         )
     except InvalidCursor as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return Page(items=jobs, next_cursor=next_cursor)
+    return Page(items=_jobs_with_remaining(session, jobs), next_cursor=next_cursor)
 
 
 @router.post(
@@ -735,3 +789,199 @@ def patch_settings(
     session: SessionDep,
 ) -> dict[str, str | bool]:
     return update_settings(session, payload)
+
+
+def _jobs_with_remaining(session: Session, jobs: list[Job]) -> list[JobRead]:
+    """给列表里的活动任务补一个「还要等多久」的粗估；算不出来或已结束的留空。"""
+
+    book = EstimateBook.from_session(session)
+    now = datetime.now(UTC)
+    payloads: list[JobRead] = []
+    for job in jobs:
+        payload = JobRead.model_validate(job)
+        if job.status in ACTIVE_JOB_STATUSES:
+            estimate = book.for_link(job.platform, model_id=job.requested_model_id)
+            elapsed = (now - job.created_at).total_seconds()
+            payload.remaining_seconds = max(0.0, round(estimate.total - elapsed, 1))
+        payloads.append(payload)
+    return payloads
+
+
+@router.get("/summary-options")
+def summary_options() -> dict[str, object]:
+    """选项目录：文档类型、章节积木、详细程度、时间戳、语气风格、输出语言、附加产出。"""
+
+    return options_catalog()
+
+
+@router.get("/summary-status", response_model=SummaryStatusRead)
+def summary_status() -> SummaryStatusRead:
+    """前端据此提示用户「Key 配了没」，没配时给出 .env.local 的绝对路径。"""
+
+    ready = settings.deepseek_ready
+    return SummaryStatusRead(
+        ready=ready,
+        model=settings.deepseek_model,
+        env_file=str(settings.env_file_path),
+        message=(
+            "已配置 DeepSeek，提交后会自动生成总结文档"
+            if ready
+            else f"尚未配置 DeepSeek API Key：请在 {settings.env_file_path} 里填写 "
+            "VTW_DEEPSEEK_API_KEY 后重启应用"
+        ),
+    )
+
+
+@router.post("/jobs/{job_id}/retry-summary", response_model=JobRead)
+def retry_summary(job_id: str, session: SessionDep) -> Job:
+    """只重跑总结阶段：文案已经在库里，不重新下载、也不重新识别。"""
+
+    ensure_summary_ready()
+    job = session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if not job.document_id:
+        raise HTTPException(status_code=400, detail="这条任务还没有文案，无法只重试总结")
+    job.status = JobStatus.QUEUED.value
+    job.stage = JobStage.SUMMARIZING.value
+    job.progress = 90
+    job.message = "等待重新生成总结"
+    job.error_code = None
+    job.error_message = None
+    session.commit()
+    session.refresh(job)
+    return job
+
+
+def _summary_or_404(session: Session, summary_id: str) -> SummaryDocument:
+    summary = session.get(SummaryDocument, summary_id)
+    if summary is None:
+        raise HTTPException(status_code=404, detail="总结文档不存在")
+    return summary
+
+
+def _summary_payload(session: Session, summary: SummaryDocument) -> SummaryDetail:
+    document = session.get(Document, summary.document_id)
+    try:
+        options = json.loads(summary.options or "{}")
+    except ValueError:
+        options = {}
+    return SummaryDetail(
+        **SummaryRead.model_validate(summary).model_dump(),
+        content_html=summary.content_html,
+        content_markdown=summary.content_markdown,
+        options=options,
+        document_title=document.title if document else "",
+        platform=document.platform if document else "unknown",
+    )
+
+
+@router.get("/summaries", response_model=Page[SummaryRead])
+def list_summaries(
+    session: SessionDep,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    doc_type: Annotated[str | None, Query(max_length=64)] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+    cursor: Annotated[str | None, Query(max_length=256)] = None,
+) -> Page[SummaryRead]:
+    """总结文档列表：按生成时间倒序，可按文档类型筛选、按标题与正文搜索。"""
+
+    statement = select(SummaryDocument)
+    if doc_type:
+        statement = statement.where(SummaryDocument.doc_type == doc_type)
+    if q:
+        pattern = f"%{q}%"
+        statement = statement.where(
+            or_(
+                SummaryDocument.title.like(pattern),
+                SummaryDocument.content_markdown.like(pattern),
+            )
+        )
+    try:
+        rows, next_cursor = fetch_page(
+            session,
+            statement,
+            SummaryDocument.created_at,
+            SummaryDocument.id,
+            limit=limit,
+            cursor=cursor,
+        )
+    except InvalidCursor as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Page(
+        items=[SummaryRead.model_validate(row) for row in rows],
+        next_cursor=next_cursor,
+    )
+
+
+@router.get("/summaries/{summary_id}", response_model=SummaryDetail)
+def summary_detail(summary_id: str, session: SessionDep) -> SummaryDetail:
+    return _summary_payload(session, _summary_or_404(session, summary_id))
+
+
+@router.put("/summaries/{summary_id}/content", response_model=SummaryDetail)
+def update_summary_content(
+    summary_id: str, payload: SummaryContentWrite, session: SessionDep
+) -> SummaryDetail:
+    """保存富文本正文；Markdown 同步重算，导出与搜索都照它走。"""
+
+    summary = _summary_or_404(session, summary_id)
+    summary.content_html = payload.html
+    summary.content_markdown = html_to_markdown(payload.html)
+    session.commit()
+    return _summary_payload(session, summary)
+
+
+@router.put("/summaries/{summary_id}", response_model=SummaryDetail)
+def update_summary_title(
+    summary_id: str, payload: SummaryTitleWrite, session: SessionDep
+) -> SummaryDetail:
+    summary = _summary_or_404(session, summary_id)
+    summary.title = payload.title
+    session.commit()
+    return _summary_payload(session, summary)
+
+
+@router.delete("/summaries/{summary_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_summary(summary_id: str, session: SessionDep) -> Response:
+    summary = _summary_or_404(session, summary_id)
+    # 任务上的引用一并清掉，免得留下指向已删文档的悬空 id
+    session.execute(
+        update(Job).where(Job.summary_document_id == summary_id).values(summary_document_id=None)
+    )
+    session.delete(summary)
+    session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/summaries/{summary_id}/regenerate",
+    response_model=JobRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def regenerate_summary(
+    summary_id: str, payload: SummaryRegenerateRequest, session: SessionDep
+) -> Job:
+    """换一套选项重新生成：产出新文档，旧稿保留，便于对照。"""
+
+    ensure_summary_ready()
+    summary = _summary_or_404(session, summary_id)
+    document = session.get(Document, summary.document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="来源文案不存在")
+    job = Job(
+        document_id=document.id,
+        platform=document.platform,
+        source_type=document.source_type,
+        source_value=document.source_value,
+        status=JobStatus.QUEUED.value,
+        # 文案已经在库里，worker 会跳过提取与识别，直接进总结阶段
+        stage=JobStage.SUMMARIZING.value,
+        progress=90,
+        message="等待重新生成总结",
+        summary_options=json.dumps(payload.summary_options.to_options().as_dict(), ensure_ascii=False),
+    )
+    session.add(job)
+    session.commit()
+    session.refresh(job)
+    return job

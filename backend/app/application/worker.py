@@ -253,10 +253,12 @@ class LocalWorker:
             )
             if not job:
                 return None
+            # 「只重试总结」的任务已经在总结阶段排队，别把它退回到重新解析
+            summary_only = job.stage == JobStage.SUMMARIZING.value
             job.status = JobStatus.RUNNING.value
-            job.stage = JobStage.RESOLVING.value
-            job.progress = 3
-            job.message = "正在读取来源信息"
+            job.stage = JobStage.SUMMARIZING.value if summary_only else JobStage.RESOLVING.value
+            job.progress = 88 if summary_only else 3
+            job.message = "正在准备生成总结文档" if summary_only else "正在读取来源信息"
             session.commit()
             return job.id
 
