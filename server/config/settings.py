@@ -167,6 +167,12 @@ SIMPLEUI_CONFIG = {
     "dynamic": False,
     "menus": [
         {
+            # 不带 models 的条目在 simpleui 里就是一条链接：一键回到软件界面
+            "name": "返回软件界面",
+            "icon": "fas fa-arrow-left",
+            "url": "/",
+        },
+        {
             "name": "账号",
             "icon": "fas fa-user-shield",
             "models": [
