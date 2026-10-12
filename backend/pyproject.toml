@@ -21,6 +21,8 @@ dependencies = [
   "pystray>=0.19,<1",
   "pillow>=11,<13",
   "pydantic-settings>=2.10,<3",
+  # 导出 Word：纯 Python，不需要装 Office
+  "python-docx>=1.1,<2",
   "python-multipart>=0.0.20,<1",
   "sherpa-onnx>=1.12,<2",
   "soundfile>=0.13,<1",

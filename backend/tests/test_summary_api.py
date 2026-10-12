@@ -165,3 +165,42 @@ def test_regenerate_creates_queued_summary_job():
     assert payload["status"] == "queued"
     assert payload["stage"] == "summarizing"
     assert payload["document_id"]
+
+
+def test_summary_export_docx_returns_word_file():
+    summary_id = _seed_summary()
+    response = client.get(f"/api/summaries/{summary_id}/export", params={"format": "docx"})
+    assert response.status_code == 200
+    assert response.content.startswith(b"PK")
+    assert "wordprocessingml" in response.headers["content-type"]
+    assert "attachment" in response.headers["content-disposition"]
+
+
+def test_summary_export_rejects_unknown_format():
+    summary_id = _seed_summary()
+    response = client.get(f"/api/summaries/{summary_id}/export", params={"format": "rtf"})
+    assert response.status_code == 400
+
+
+def test_document_export_supports_docx():
+    init_database()
+    with SessionLocal() as session:
+        document = Document(
+            title="文案导出示例",
+            platform="local",
+            source_type="file",
+            source_value="example.mp4",
+            status="draft",
+        )
+        session.add(document)
+        session.flush()
+        from app.infrastructure.models import TranscriptSegment
+
+        document.segments.append(
+            TranscriptSegment(position=0, start_ms=0, text="第一段内容", raw_text="第一段内容")
+        )
+        session.commit()
+        document_id = document.id
+    response = client.get(f"/api/documents/{document_id}/export", params={"format": "docx"})
+    assert response.status_code == 200
+    assert response.content.startswith(b"PK")

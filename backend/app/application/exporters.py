@@ -5,9 +5,87 @@ import json
 import re
 import zipfile
 from collections.abc import Sequence
+from html import escape
 
+from app.application.html_export import (
+    blocks_from_text,
+    parse_html,
+    render_docx,
+    render_print_html,
+)
+from app.application.pdf_export import html_to_pdf
 from app.application.text_formatting import transcript_as_text, transcript_blocks
+from app.domain.summary_options import DOC_TYPE_LABELS
 from app.infrastructure.models import Document
+from app.infrastructure.platform_media import platform_label
+
+DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+PDF_MEDIA_TYPE = "application/pdf"
+
+
+def _source_meta(*, document_title: str, platform: str, summary) -> str:
+    parts = [f"来源：{document_title}（{platform_label(platform)}）"]
+    if summary is not None:
+        parts.append(f"类型：{DOC_TYPE_LABELS.get(summary.doc_type, summary.doc_type)}")
+        parts.append(f"生成时间：{summary.created_at:%Y-%m-%d %H:%M}")
+        if summary.model:
+            parts.append(f"模型：{summary.model}")
+        parts.append(
+            f"用量：{summary.prompt_tokens + summary.completion_tokens} tokens"
+        )
+    return " · ".join(parts)
+
+
+def export_summary(
+    summary,
+    *,
+    document_title: str,
+    platform: str,
+    file_format: str,
+) -> tuple[bytes, str, str]:
+    """总结稿导出：正文以编辑后的 HTML 为准，Word 与 PDF 共用同一份内容。"""
+
+    safe_format = file_format.lower()
+    meta = _source_meta(document_title=document_title, platform=platform, summary=summary)
+    if safe_format == "docx":
+        blocks = parse_html(summary.content_html)
+        return (
+            render_docx(blocks, title=summary.title, subtitle=meta),
+            DOCX_MEDIA_TYPE,
+            "docx",
+        )
+    if safe_format == "pdf":
+        html = render_print_html(
+            title=summary.title, body_html=summary.content_html, meta=meta
+        )
+        return html_to_pdf(html), PDF_MEDIA_TYPE, "pdf"
+    raise ValueError("总结稿只支持 Word（docx）与 PDF 导出")
+
+
+def export_document_file(
+    document: Document,
+    file_format: str,
+    *,
+    paragraphs: bool = False,
+) -> tuple[bytes, str, str]:
+    """文案导出 Word / PDF：正文规则与编辑页、txt 导出完全一致。"""
+
+    safe_format = file_format.lower()
+    text = transcript_as_text(_segment_tuples(document), paragraphs=paragraphs)
+    meta = _source_meta(document_title=document.title, platform=document.platform, summary=None)
+    if safe_format == "docx":
+        return (
+            render_docx(blocks_from_text(text), title=document.title, subtitle=meta),
+            DOCX_MEDIA_TYPE,
+            "docx",
+        )
+    if safe_format == "pdf":
+        body = "".join(
+            f"<p>{escape(line)}</p>" for line in text.splitlines() if line.strip()
+        )
+        html = render_print_html(title=document.title, body_html=body, meta=meta)
+        return html_to_pdf(html), PDF_MEDIA_TYPE, "pdf"
+    raise ValueError("文案只支持 Word（docx）与 PDF 导出")
 
 
 def timestamp(milliseconds: int | None, separator: str = ",") -> str:

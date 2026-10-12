@@ -15,13 +15,14 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.application.estimate import EstimateBook, estimate_summary_tokens
-from app.application.exporters import export_document
+from app.application.exporters import export_document, export_document_file, export_summary
 from app.application.pagination import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
     InvalidCursor,
     fetch_page,
 )
+from app.application.pdf_export import PdfExportError
 from app.application.services import (
     DEFAULT_AUTHOR_PAGE,
     DEFAULT_DOCUMENT_SORT,
@@ -667,6 +668,15 @@ def download_export(
     document = get_document(session, document_id)
     if not document:
         raise HTTPException(status_code=404, detail="文案不存在")
+    if file_format.lower() in {"docx", "pdf"}:
+        # Word / PDF 走另一条管线（HTML 子集 → docx，或本机浏览器打印）
+        try:
+            content, media_type, extension = export_document_file(
+                document, file_format, paragraphs=document.paragraph_body
+            )
+        except PdfExportError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return _attachment(content, media_type, f"{document.title}.{extension}")
     # 与编辑页、预览同一份正文规则（一行一句；整理过的段落之间空行）
     try:
         content, media_type, extension = export_document(
@@ -676,12 +686,12 @@ def download_export(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    filename = quote(f"{document.title}.{extension}")
-    return Response(
-        content=content.encode("utf-8-sig") if extension in {"txt", "srt"} else content.encode("utf-8"),
-        media_type=media_type,
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+    data = (
+        content.encode("utf-8-sig")
+        if extension in {"txt", "srt"}
+        else content.encode("utf-8")
     )
+    return _attachment(data, media_type, f"{document.title}.{extension}")
 
 
 @router.get("/connectors")
@@ -985,3 +995,37 @@ def regenerate_summary(
     session.commit()
     session.refresh(job)
     return job
+
+
+def _attachment(content: bytes, media_type: str, filename: str) -> Response:
+    """带中文文件名的下载响应：文件名按 RFC 5987 编码，浏览器才不会乱码。"""
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+@router.get("/summaries/{summary_id}/export")
+def download_summary_export(
+    summary_id: str,
+    session: SessionDep,
+    file_format: Annotated[str, Query(alias="format")] = "docx",
+) -> Response:
+    """导出总结稿：Word 或 PDF，随点随生成，不长期落盘。"""
+
+    summary = _summary_or_404(session, summary_id)
+    document = session.get(Document, summary.document_id)
+    try:
+        content, media_type, extension = export_summary(
+            summary,
+            document_title=document.title if document else "未命名文案",
+            platform=document.platform if document else "unknown",
+            file_format=file_format,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PdfExportError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return _attachment(content, media_type, f"{summary.title}.{extension}")
