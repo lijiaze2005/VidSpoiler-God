@@ -65,6 +65,7 @@ from app.application.services import (
     update_settings,
 )
 from app.application.summary_text import html_to_markdown
+from app.application.sync_service import record_deletion
 from app.config import settings
 from app.domain import EngineUnavailableError, JobStage, JobStatus, ModelNotFoundError
 from app.domain.summary_options import options_catalog
@@ -971,6 +972,7 @@ def update_summary_title(
 @router.delete("/summaries/{summary_id}")
 def remove_summary(summary_id: str, session: SessionDep) -> dict[str, str | bool]:
     summary = _summary_or_404(session, summary_id)
+    record_deletion(session, kind="summary", remote_key=summary.id)
     # 任务上的引用一并清掉，免得留下指向已删文档的悬空 id
     session.execute(
         update(Job).where(Job.summary_document_id == summary_id).values(summary_document_id=None)

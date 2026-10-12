@@ -38,6 +38,10 @@ class Document(Base):
     # 正文形态：False = 字幕原样一行一句；True = 「智能分句」整理过的自然段（段落之间空行）。
     # 只决定正文（编辑框、预览、复制、txt/json 导出）怎么排版，分段与时间码是另一回事。
     paragraph_body: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 同步：上次成功上传的时间；与 updated_at 一比就知道还有没有待同步的改动
+    synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    # 云端那条的修改时间（回读时用）
+    remote_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
 
@@ -45,6 +49,11 @@ class Document(Base):
         back_populates="document",
         cascade="all, delete-orphan",
         order_by="TranscriptSegment.position",
+    )
+    summaries: Mapped[list[SummaryDocument]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+        order_by="SummaryDocument.created_at",
     )
     jobs: Mapped[list[Job]] = relationship(back_populates="document")
 
@@ -180,7 +189,32 @@ class SummaryDocument(Base):
     duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
     error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 同步状态与 Documents 一套：为空表示还没上传过
+    synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    remote_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
 
-    document: Mapped[Document] = relationship()
+    document: Mapped[Document] = relationship(back_populates="summaries")
+
+
+class SyncDeletion(Base):
+    """本机删掉的东西：云端要跟着标记删除，所以删除也得留一条待上传的记录。"""
+
+    __tablename__ = "sync_deletions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(16))  # document | summary
+    remote_key: Mapped[str] = mapped_column(String(64), index=True)
+    deleted_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class SyncMeta(Base):
+    """同步状态的小键值表：上次推送时间、上次错误原因等。"""
+
+    __tablename__ = "sync_meta"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)

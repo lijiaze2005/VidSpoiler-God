@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "rest_framework",
     "apps.accounts",
+    "apps.sync",
 ]
 
 MIDDLEWARE = [
@@ -132,6 +133,11 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "var" / "static"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# 同步接口是批量 JSON 上报：默认 2.5MB 偏小，会在我们自己的「单条不超过 2MB」
+# 校验之前就把请求拒掉，用户只能看到 Django 的英文报错。放宽到这里，
+# 具体每条的体积限制仍由 apps.sync 逐条检查并给出中文原因。
+DATA_UPLOAD_MAX_MEMORY_SIZE = 16 * 1024 * 1024
 
 # 登录凭证有效期（天）与单账号单次登录的设备标签长度上限
 TOKEN_TTL_DAYS = int(os.getenv("VTW_SERVER_TOKEN_TTL_DAYS", "30"))

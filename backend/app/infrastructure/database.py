@@ -78,6 +78,13 @@ _LATER_COLUMNS: dict[str, dict[str, str]] = {
         # 正文形态：0 = 一行一句，1 = 智能分句整理过的自然段（段落之间空行）。
         # 老库里的文案保持原有的逐行展示，所以默认 0。
         "paragraph_body": "BOOLEAN DEFAULT 0",
+        # 同步状态：为空表示还没上传过
+        "synced_at": "DATETIME",
+        "remote_updated_at": "DATETIME",
+    },
+    "summary_documents": {
+        "synced_at": "DATETIME",
+        "remote_updated_at": "DATETIME",
     },
 }
 
@@ -89,7 +96,16 @@ _LATER_INDEXES = (
 
 def _add_missing_columns() -> None:
     with engine.begin() as connection:
+        # 老库或测试里造的模拟库可能还没有后来新增的表；表不存在就跳过，别让 ALTER 报错
+        existing_tables = {
+            row[0]
+            for row in connection.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
         for table, columns in _LATER_COLUMNS.items():
+            if table not in existing_tables:
+                continue
             existing = {
                 row[1]
                 for row in connection.exec_driver_sql(f"PRAGMA table_info({table})")

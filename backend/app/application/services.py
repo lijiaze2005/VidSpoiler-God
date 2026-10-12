@@ -14,6 +14,7 @@ from app.application.exporters import documents_as_zip
 from app.application.pagination import encode_cursor, fetch_page
 from app.application.platforms import detect_platform, extract_source_url
 from app.application.polishing import PolishedTranscript, looks_punctuated, polish_lines
+from app.application.sync_service import record_deletion
 from app.application.text_formatting import join_paragraph, reflow_segments
 from app.config import settings
 from app.domain import EngineUnavailableError, JobStage, JobStatus, ModelEngine
@@ -820,6 +821,10 @@ def delete_document(session: Session, document: Document) -> None:
         else:
             session.delete(job)
     delete_cover(document.cover_file)
+    # 云端要跟着标记删除，所以先留墓碑（记的是本机 id）
+    for summary in list(document.summaries):
+        record_deletion(session, kind="summary", remote_key=summary.id)
+    record_deletion(session, kind="document", remote_key=document.id)
     session.delete(document)
     session.commit()
 
