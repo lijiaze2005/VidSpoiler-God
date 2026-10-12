@@ -130,6 +130,12 @@ class Job(Base):
     message: Mapped[str] = mapped_column(String(500), default="等待处理")
     error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 本次任务提交时勾选的总结选项（JSON）；这个版本里恒非空
+    summary_options: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 生成出的总结稿 id；生成失败或还没生成时为空
+    summary_document_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # 各阶段实测耗时（JSON），供预估自我校准
+    stage_timings: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
 
@@ -143,3 +149,32 @@ class AppSetting(Base):
     key: Mapped[str] = mapped_column(String(100), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+
+class SummaryDocument(Base):
+    """AI 总结文档：由一条文案生成，可多份、可编辑、可导出。"""
+
+    __tablename__ = "summary_documents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(300), default="未命名总结")
+    doc_type: Mapped[str] = mapped_column(String(64))
+    # 选项快照：当时选了什么永远查得到，不受选项目录后续改动影响
+    options: Mapped[str] = mapped_column(Text, default="{}")
+    status: Mapped[str] = mapped_column(String(16), default="generating", index=True)
+    content_html: Mapped[str] = mapped_column(Text, default="")
+    content_markdown: Mapped[str] = mapped_column(Text, default="")
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=1)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+    document: Mapped[Document] = relationship()

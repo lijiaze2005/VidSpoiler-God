@@ -63,6 +63,9 @@ _LATER_COLUMNS: dict[str, dict[str, str]] = {
         "transcript_source": "VARCHAR(16)",
         "requested_model_id": "VARCHAR(64)",
         "prefer_subtitle": "BOOLEAN DEFAULT 1",
+        "summary_options": "TEXT",
+        "summary_document_id": "VARCHAR(36)",
+        "stage_timings": "TEXT",
     },
     # 来源作品的元信息：作者、作品介绍、封面图文件名（封面存在数据目录的 covers/ 下）
     "documents": {

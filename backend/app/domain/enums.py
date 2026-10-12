@@ -31,5 +31,6 @@ class JobStage(StrEnum):
     DOWNLOADING = "downloading"
     TRANSCRIBING = "transcribing"
     WRITING = "writing"
+    SUMMARIZING = "summarizing"
     DONE = "done"
 
