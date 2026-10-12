@@ -1,0 +1,17 @@
+from __future__ import annotations
+
+from django.contrib import admin
+from django.urls import include, path
+
+from apps.accounts.views import HealthView
+
+admin.site.site_header = "视频总结助手 · 管理后台"
+admin.site.site_title = "视频总结助手"
+admin.site.index_title = "用户与数据管理"
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("api/v1/health", HealthView.as_view(), name="health"),
+    path("api/v1/auth/", include("apps.accounts.urls")),
+]
+

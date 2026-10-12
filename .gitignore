@@ -24,6 +24,8 @@ build/
 *.db-wal
 .env
 .env.local
+# 服务端（Django）的本地数据库与静态产物
+server/var/
 
 # 打包用的第三方可执行文件（FFmpeg 等，体积大且可再获取，不入库）
 backend/vendor/
