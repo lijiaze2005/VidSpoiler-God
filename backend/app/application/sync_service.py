@@ -75,8 +75,9 @@ def build_payload(
 ) -> dict[str, Any]:
     """组装上报体。
 
-    服务端要求总结稿的文案先存在，所以同一批里带上对应的文案；
-    文案本身不在本批、而云端已经有的话，服务端也认（它按 remote_key 找）。
+    服务端要求总结稿的文案先存在，所以：
+    - 文案在本批里 → 一起带上（服务端先处理文案再处理总结稿）；
+    - 文案不在本批、但它已经同步过（`synced_at` 有值）→ 云端已经有这条文案了，照样能收。
     """
 
     document_ids = {document.id for document in documents}
@@ -85,7 +86,8 @@ def build_payload(
         "summaries": [
             _summary_payload(item)
             for item in summaries
-            if item.document_id in document_ids or item.synced_at is not None
+            if item.document_id in document_ids
+            or (item.document is not None and item.document.synced_at is not None)
         ],
         "deletions": [{"kind": item.kind, "remote_key": item.remote_key} for item in deletions],
     }
