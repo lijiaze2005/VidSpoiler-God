@@ -1,10 +1,9 @@
-import { ArrowLeft, Bot, Check, Copy, Film, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
+import { ArrowLeft, Check, Copy, Film, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 
 import { PlatformBadge } from '../components/PlatformBadge'
 import { api } from '../lib/api'
-import { describeSummaryOutcome, openDeepSeekSummary } from '../lib/deepseek'
 import { transcriptAsText } from '../lib/textFormatting'
 import type { DocumentDetail, EditorNavState, TranscriptSegment } from '../types'
 
@@ -163,18 +162,6 @@ export function EditorPage() {
     } catch (reason) {
       setActionError(reason instanceof Error ? reason.message : '复制失败，请检查剪贴板权限')
     }
-  }
-
-  /** AI 总结：把文案与总结指令带到 DeepSeek（预填或剪贴板，见 lib/deepseek）。 */
-  async function summarizeWithDeepSeek() {
-    if (!document) return
-    setActionError('')
-    setActionMessage('')
-    const { message, isError } = describeSummaryOutcome(
-      await openDeepSeekSummary(document.title, currentPlainText()),
-    )
-    if (isError) setActionError(message)
-    else setActionMessage(message)
   }
 
   async function download(format: 'txt' | 'srt' | 'vtt' | 'json' | 'docx' | 'pdf') {
@@ -379,7 +366,6 @@ export function EditorPage() {
         <div className="editor-title-group"><input aria-label="文案标题" title={document.title} value={document.title} onChange={(event) => { setDocument({ ...document, title: event.target.value }); setSaved(false) }} /><PlatformBadge platform={document.platform} /></div>
         <div className="editor-actions">
           <button className="secondary-button" type="button" onClick={() => void copyPlainText()}><Copy size={16} /> 复制全文</button>
-          <button className="secondary-button" type="button" onClick={() => void summarizeWithDeepSeek()} title="把文案与总结指令带到 DeepSeek（内容会发送给第三方服务）"><Bot size={16} /> AI 总结</button>
         </div>
       </header>
       {(actionError || actionMessage) && <div className={`editor-feedback ${actionError ? 'error' : 'success'}`} role={actionError ? 'alert' : 'status'}>{actionError || actionMessage}</div>}

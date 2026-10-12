@@ -1,10 +1,9 @@
-import { Bot, Copy, Download, ExternalLink, X } from 'lucide-react'
+import { Copy, Download, ExternalLink, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { PlatformBadge } from './PlatformBadge'
 import { api } from '../lib/api'
-import { describeSummaryOutcome, openDeepSeekSummary, type SummaryOutcome } from '../lib/deepseek'
 import { transcriptAsText, transcriptBlocks } from '../lib/textFormatting'
 import { useModalDismiss } from '../lib/useModalDismiss'
 import type { DocumentDetail } from '../types'
@@ -33,8 +32,6 @@ export function DocumentPreviewModal({
   const [detail, setDetail] = useState<DocumentDetail | null>(null)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
-  // AI 总结的临时反馈：贴在按钮上（与「已复制」同一套做法，弹窗里不再加提示条）
-  const [summaryNote, setSummaryNote] = useState('')
   // 退场期间为 true：样式里据此播 150ms 的淡出 + 上收，然后才真正卸载
   const [closing, setClosing] = useState(false)
   const closingRef = useRef(false)
@@ -83,26 +80,6 @@ export function DocumentPreviewModal({
     } catch {
       setError('复制失败：浏览器没有授权剪贴板访问')
     }
-  }
-
-  /** AI 总结：把文案与总结指令带到 DeepSeek（预填或剪贴板，见 lib/deepseek）。 */
-  async function summarize() {
-    if (!detail) return
-    setError('')
-    const outcome = await openDeepSeekSummary(detail.title, plainText())
-    const { message, isError } = describeSummaryOutcome(outcome)
-    if (isError) {
-      setSummaryNote('')
-      setError(message)
-      return
-    }
-    const notes: Partial<Record<SummaryOutcome['kind'], string>> = {
-      prefilled: '已填入输入框',
-      copied: '已复制，去粘贴',
-      'copy-failed': '请手动复制',
-    }
-    setSummaryNote(notes[outcome.kind] ?? '')
-    window.setTimeout(() => setSummaryNote(''), 3000)
   }
 
   function exportAs(format: 'txt' | 'srt' | 'vtt' | 'json') {
@@ -162,14 +139,6 @@ export function DocumentPreviewModal({
             <footer className="modal-foot">
               <button className="text-button" type="button" onClick={() => void copy()}>
                 <Copy size={15} /> {copied ? '已复制' : '复制全文'}
-              </button>
-              <button
-                className="text-button"
-                type="button"
-                onClick={() => void summarize()}
-                title="把文案与总结指令带到 DeepSeek（内容会发送给第三方服务）"
-              >
-                <Bot size={15} /> {summaryNote || 'AI 总结'}
               </button>
               {/* 导出入口给全四种格式，不必为了 SRT 再进编辑页 */}
               <span className="modal-export">

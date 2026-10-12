@@ -36,7 +36,7 @@ import {
   useSummaryCatalog,
 } from '../components/SummaryOptionsPanel'
 import { api } from '../lib/api'
-import { copyText } from '../lib/deepseek'
+import { copyText } from '../lib/clipboard'
 import type { SummaryDetail, SummaryOptions } from '../types'
 
 // 总结稿编辑页：TipTap 富文本，工具栏向 Word 靠拢（字体、字号、颜色、对齐、表格）。
