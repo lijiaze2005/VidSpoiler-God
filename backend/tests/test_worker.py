@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from app.application import worker as worker_module
 from app.application.services import create_job
 from app.application.worker import LocalWorker
@@ -22,6 +24,17 @@ def stub_engine(monkeypatch, spec_id: str) -> None:
         "ensure_engine_ready",
         lambda _engine, _label: (spec, Path(".")),
     )
+
+
+@pytest.fixture(autouse=True)
+def allow_short_transcripts(monkeypatch):
+    """这些用例只覆盖提取链路，用一个字的文案就够。
+
+    「文案太短就不生成总结」这条规则本身由 tests/test_worker_summary.py 覆盖，
+    这里把门槛放开，免得每个夹具都要造几百字的假转写稿。
+    """
+
+    monkeypatch.setattr(LocalWorker, "MIN_SUMMARY_CHARS", 0)
 
 
 def test_local_worker_persists_transcript(monkeypatch, tmp_path) -> None:

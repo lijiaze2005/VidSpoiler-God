@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import threading
+import time
 from pathlib import Path
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.application.services import read_fallback_api_key, read_settings, safe_unlink_upload
+from app.application.summarization import SummaryRequest, generate_summary, save_summary
+from app.application.summary_text import transcript_with_timecodes
 from app.config import settings
 from app.domain import (
     EngineUnavailableError,
@@ -18,6 +22,7 @@ from app.domain import (
     ModelEngine,
     TranscriptChunk,
 )
+from app.domain.summary_options import parse_summary_options
 from app.infrastructure import fallback_api, transcriber, whisper_engine
 from app.infrastructure.bilibili import fetch_platform_subtitles
 from app.infrastructure.cover_store import save_cover
@@ -28,6 +33,7 @@ from app.infrastructure.credential_store import (
     read_netscape_cookies,
 )
 from app.infrastructure.database import SessionLocal
+from app.infrastructure.deepseek import DeepSeekError, client_from_settings
 from app.infrastructure.media import MediaToolError, convert_to_wav, probe_media
 from app.infrastructure.model_catalog import require_spec
 from app.infrastructure.model_store import ensure_engine_ready, ensure_model_ready
@@ -43,6 +49,24 @@ from app.infrastructure.text_variant import simplify_chunks
 from app.infrastructure.transcriber import ModelNotFoundError, NoSpeechError
 
 logger = logging.getLogger(__name__)
+
+
+def build_summary_client():
+    """总结用的模型客户端。测试里替换掉它，整条流水线就能不花钱地跑通。"""
+
+    return client_from_settings()
+
+
+def record_timing(session: Session, job: Job, key: str, seconds: float) -> None:
+    """把某一阶段的实测耗时写进任务，供下一次预估自我校准。"""
+
+    try:
+        timings = json.loads(job.stage_timings or "{}")
+    except ValueError:
+        timings = {}
+    timings[key] = round(max(0.0, seconds), 2)
+    job.stage_timings = json.dumps(timings, ensure_ascii=False)
+    session.commit()
 
 ACCURATE_MODE = "accurate"
 FAST_MODE_LABEL = "极速文本"
@@ -164,6 +188,9 @@ def _credential_summary(platform: str, cookie_file: Path | None) -> str:
 
 
 def error_details(exc: Exception) -> tuple[str, str]:
+    if isinstance(exc, DeepSeekError):
+        # 总结失败的原因要原样透出（Key 无效 / 余额不足 / 限流），前端据此引导用户
+        return exc.code, str(exc)
     if isinstance(exc, ModelNotFoundError):
         return "MODEL_NOT_FOUND", str(exc)
     if isinstance(exc, EngineUnavailableError):
@@ -182,6 +209,9 @@ def error_details(exc: Exception) -> tuple[str, str]:
 
 
 class LocalWorker:
+    # 低于这个字数的文案不调模型：既省一次调用，也避免生成一堆空话
+    MIN_SUMMARY_CHARS = 50
+
     def __init__(self) -> None:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -246,7 +276,16 @@ class LocalWorker:
                 job = session.get(Job, job_id)
                 if not job:
                     return
+                # 文案已经在库里：这是「只重试总结」或「换选项重新生成」，跳过提取与识别
+                ready = session.get(Document, job.document_id) if job.document_id else None
+                if ready is not None and ready.segments:
+                    self._summarize(session, job, ready)
+                    self._complete_job(session, job, workspace)
+                    return
+
+                extract_started = time.monotonic()
                 chunks, info = self._extract(session, job, workspace)
+                record_timing(session, job, "extract", time.monotonic() - extract_started)
                 ensure_active(session, job)
 
                 document = session.get(Document, job.document_id) if job.document_id else None
@@ -254,23 +293,8 @@ class LocalWorker:
                     document = create_document(session, job, info)
                 save_transcript(session, document, chunks, info.duration_seconds)
 
-                job.status = JobStatus.COMPLETED.value
-                job.stage = JobStage.DONE.value
-                job.progress = 100
-                if job.transcript_source == "subtitle":
-                    job.message = "平台字幕提取完成"
-                elif job.model_name:
-                    # 模型名都以中文括号结尾，后面直接接中文，不留空格更整齐
-                    job.message = f"已用 {job.model_name}识别完成"
-                else:
-                    job.message = "文案提取完成"
-                session.commit()
-
-                keep_media = bool(read_settings(session)["keep_media"])
-                if not keep_media:
-                    shutil.rmtree(workspace, ignore_errors=True)
-                    if job.source_type == "file":
-                        safe_unlink_upload(job.source_value)
+                self._summarize(session, job, document)
+                self._complete_job(session, job, workspace)
         except JobCancelled:
             logger.info("Job %s cancelled", job_id)
             self._cleanup_incomplete(job_id, workspace)
@@ -301,6 +325,73 @@ class LocalWorker:
                 safe_unlink_upload(job.source_value)
         shutil.rmtree(workspace, ignore_errors=True)
 
+    def _complete_job(self, session: Session, job: Job, workspace: Path) -> None:
+        """收尾：写完成状态、按设置清理临时文件。提取与「只重试总结」两条路都走它。"""
+
+        job.status = JobStatus.COMPLETED.value
+        job.stage = JobStage.DONE.value
+        job.progress = 100
+        if job.transcript_source == "subtitle":
+            job.message = "平台字幕提取完成，总结文档已生成"
+        elif job.model_name:
+            # 模型名都以中文括号结尾，后面直接接中文，不留空格更整齐
+            job.message = f"已用 {job.model_name}识别完成，总结文档已生成"
+        else:
+            job.message = "文案与总结文档已生成"
+        session.commit()
+
+        keep_media = bool(read_settings(session)["keep_media"])
+        if not keep_media:
+            shutil.rmtree(workspace, ignore_errors=True)
+            if job.source_type == "file":
+                safe_unlink_upload(job.source_value)
+
+    def _summarize(self, session: Session, job: Job, document: Document) -> None:
+        """总结阶段：不下载、不识别，只把已落库的文案送给模型。"""
+
+        options = parse_summary_options(json.loads(job.summary_options or "{}"))
+        segments = [
+            (segment.start_ms, segment.text)
+            for segment in sorted(document.segments, key=lambda item: item.position)
+        ]
+        transcript = transcript_with_timecodes(segments)
+        if len(transcript.strip()) < self.MIN_SUMMARY_CHARS:
+            raise DeepSeekError(DeepSeekError.FAILED, "文案太短，无法生成总结")
+
+        job.stage = JobStage.SUMMARIZING.value
+        job.progress = 92
+        job.message = "正在准备生成总结文档"
+        session.commit()
+
+        def progress(index: int, total: int, message: str) -> None:
+            ensure_active(session, job)
+            job.progress = min(99, 92 + int(index / max(total, 1) * 7))
+            job.message = message
+            session.commit()
+
+        started = time.monotonic()
+        result = generate_summary(
+            build_summary_client(),
+            SummaryRequest(
+                options=options,
+                transcript=transcript,
+                title=document.title,
+                document_id=document.id,
+            ),
+            on_progress=progress,
+        )
+        save_summary(
+            session,
+            document=document,
+            job=job,
+            options=options,
+            result=result,
+            model=settings.deepseek_model,
+        )
+        record_timing(session, job, "summarize", time.monotonic() - started)
+        job.message = "总结文档生成完成"
+        session.commit()
+
     def _extract(
         self,
         session: Session,
@@ -315,7 +406,9 @@ class LocalWorker:
             info = probe_media(source)
             document = create_document(session, job, info)
             update_job(session, job, stage=JobStage.DOWNLOADING, progress=18, message="正在提取本地音轨")
+            convert_started = time.monotonic()
             wav_path = convert_to_wav(source, workspace / "audio.wav")
+            record_timing(session, job, "convert", time.monotonic() - convert_started)
             ensure_active(session, job)
             return self._transcribe(session, job, document, wav_path, info)
 
@@ -393,7 +486,9 @@ class LocalWorker:
             )
             source = self._obtain_media(session, job, workspace, cookie_file, fallback)
             ensure_active(session, job)
+            convert_started = time.monotonic()
             wav_path = convert_to_wav(source, workspace / "audio.wav")
+            record_timing(session, job, "convert", time.monotonic() - convert_started)
             return self._transcribe(session, job, document, wav_path, info)
         finally:
             # Cookie 只在本次任务里短暂落盘，结束立即删除。
@@ -461,13 +556,21 @@ class LocalWorker:
     ) -> Path:
         """拿到可转码的视频文件：主链路优先，失败时改用兜底直链。"""
 
-        if fallback is not None:
-            # 主链路刚失败过一次，这里直接用兜底直链，不做注定失败的重复请求
-            return self._download_fallback(fallback, workspace)
+        started = time.monotonic()
         try:
-            return download_audio_source(job.source_value, workspace, job.platform, cookie_file)
-        except PlatformError as exc:
-            return self._download_fallback(self._resolve_via_fallback(session, job, exc), workspace)
+            if fallback is not None:
+                # 主链路刚失败过一次，这里直接用兜底直链，不做注定失败的重复请求
+                return self._download_fallback(fallback, workspace)
+            try:
+                return download_audio_source(
+                    job.source_value, workspace, job.platform, cookie_file
+                )
+            except PlatformError as exc:
+                return self._download_fallback(
+                    self._resolve_via_fallback(session, job, exc), workspace
+                )
+        finally:
+            record_timing(session, job, "download", time.monotonic() - started)
 
     @staticmethod
     def _download_fallback(media: fallback_api.FallbackMedia, workspace: Path) -> Path:
@@ -500,6 +603,7 @@ class LocalWorker:
 
         info.duration_seconds = duration or info.duration_seconds
         document.duration_seconds = info.duration_seconds
+        record_timing(session, job, "audio_seconds", duration or 0.0)
         update_job(session, job, stage=JobStage.WRITING, progress=90, message="正在生成可编辑文案")
         return chunks, info
 

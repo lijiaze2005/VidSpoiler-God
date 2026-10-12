@@ -1,6 +1,31 @@
 import os
 import tempfile
 
+import pytest
+
 # 必须在测试模块导入 app 之前设置，避免测试任务写入用户的正式本地数据库。
 os.environ["VTW_DATA_DIR"] = tempfile.mkdtemp(prefix="vtw-tests-")
 os.environ["VTW_WORKER_ENABLED"] = "false"
+
+
+@pytest.fixture(autouse=True)
+def stub_summary_provider(monkeypatch):
+    """测试一律用假模型：不产生真实调用，也不依赖本机是否配了 Key。
+
+    需要断言提示词或失败分支的用例，在自己的测试体里再 monkeypatch 一次即可覆盖它。
+    """
+
+    from app.application import worker as worker_module
+    from app.infrastructure.deepseek import Completion
+
+    class _StubProvider:
+        def complete(self, system: str, user: str, *, max_tokens: int, temperature=0.3):
+            titles = [line.strip() for line in user.splitlines() if line.strip().startswith("## ")]
+            if not titles:
+                # 分段提要这类没有章节骨架的提示词，回一个要点列表就够
+                return Completion(text="[00:00] 测试要点", prompt_tokens=1, completion_tokens=1)
+            filler = "这是占位内容，用于满足长度校验，真实场景里由模型生成。" * 3
+            body = "\n".join(f"{title}\n{filler}" for title in titles)
+            return Completion(text=body, prompt_tokens=1, completion_tokens=1)
+
+    monkeypatch.setattr(worker_module, "build_summary_client", lambda: _StubProvider())
