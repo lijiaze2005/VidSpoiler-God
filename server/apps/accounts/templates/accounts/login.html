@@ -1,0 +1,19 @@
+{% extends "accounts/base.html" %}
+{% block title %}登录 · 视频总结助手{% endblock %}
+{% block content %}
+  <h1>登录</h1>
+  <p class="sub">用注册时的手机号和密码登录。</p>
+  <form method="post" novalidate>
+    {% csrf_token %}
+    <label for="phone">手机号</label>
+    <input id="phone" name="phone" value="{{ values.phone|default:'' }}" inputmode="numeric" autocomplete="tel" required />
+    {% if errors.phone %}<p class="field-error">{{ errors.phone }}</p>{% endif %}
+
+    <label for="password">密码</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required />
+    {% if errors.password %}<p class="field-error">{{ errors.password }}</p>{% endif %}
+
+    <button type="submit">登录</button>
+  </form>
+  <p class="hint">还没有账号？<a href="{% url 'accounts:register' %}">去注册</a>；忘记密码请联系管理员重置。</p>
+{% endblock %}

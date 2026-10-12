@@ -1,0 +1,17 @@
+{% extends "accounts/base.html" %}
+{% block title %}视频总结助手 · 账号{% endblock %}
+{% block content %}
+  <h1>视频总结助手</h1>
+  <p class="sub">账号体系正在搭建中。这里可以注册和登录，桌面端软件稍后会接上同一套账号。</p>
+  {% if user.is_authenticated %}
+    <a class="button" href="{% url 'accounts:account' %}">进入我的账号</a>
+    <form method="post" action="{% url 'accounts:logout' %}">
+      {% csrf_token %}
+      <button class="ghost" type="submit">退出登录</button>
+    </form>
+  {% else %}
+    <a class="button" href="{% url 'accounts:login' %}">登录</a>
+    <a class="button ghost" href="{% url 'accounts:register' %}">注册新账号</a>
+  {% endif %}
+  <p class="hint">管理员后台入口：<a href="/admin/">/admin/</a></p>
+{% endblock %}
