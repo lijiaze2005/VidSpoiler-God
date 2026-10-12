@@ -167,10 +167,12 @@ SIMPLEUI_CONFIG = {
     "dynamic": False,
     "menus": [
         {
-            # 不带 models 的条目在 simpleui 里就是一条链接：一键回到软件界面
+            # 不带 models 的条目在 simpleui 里就是一条链接；newTab 让它在新标签页打开
+            # （不加 newTab 的话会在后台内部开一个 iframe 标签，地址栏还停在 /admin/）
             "name": "返回软件界面",
             "icon": "fas fa-arrow-left",
             "url": "/",
+            "newTab": True,
         },
         {
             "name": "账号",
