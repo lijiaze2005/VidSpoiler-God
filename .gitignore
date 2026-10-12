@@ -23,6 +23,7 @@ build/
 *.db-shm
 *.db-wal
 .env
+.env.local
 
 # 打包用的第三方可执行文件（FFmpeg 等，体积大且可再获取，不入库）
 backend/vendor/

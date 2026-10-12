@@ -5,6 +5,9 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# 仓库根目录：.env.local 放在这里，与启动器的工作目录一致，也不受「在哪个目录起服务」影响
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
 
 def default_data_dir() -> Path:
     override = os.getenv("VTW_DATA_DIR")
@@ -45,7 +48,28 @@ class Settings(BaseSettings):
         "http://localhost:5173",
     )
 
-    model_config = SettingsConfigDict(env_prefix="VTW_", case_sensitive=False)
+    # AI 总结：Key 走 .env.local / 环境变量，不进数据库、不下发到前端
+    deepseek_api_key: str = ""
+    deepseek_model: str = "deepseek-chat"
+    deepseek_base_url: str = "https://api.deepseek.com"
+
+    model_config = SettingsConfigDict(
+        env_prefix="VTW_",
+        case_sensitive=False,
+        env_file=(str(REPO_ROOT / ".env.local"), str(REPO_ROOT / ".env")),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    @property
+    def deepseek_ready(self) -> bool:
+        return bool(self.deepseek_api_key.strip())
+
+    @property
+    def env_file_path(self) -> Path:
+        """`.env.local` 的绝对路径：提示用户去哪儿填 Key，也供接口回给前端。"""
+
+        return REPO_ROOT / ".env.local"
 
     @property
     def database_url(self) -> str:
