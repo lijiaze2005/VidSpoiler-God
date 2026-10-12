@@ -4760,3 +4760,58 @@ button.timecode:hover:not(:disabled) {
   outline: 2px solid var(--primary);
   outline-offset: -1px;
 }
+.summary-preview-body {
+  font-size: var(--text-base);
+  line-height: 1.85;
+}
+
+.summary-preview-body h2 {
+  margin: 18px 0 8px;
+  font-size: var(--text-lg);
+}
+
+.summary-preview-body h3 {
+  margin: 14px 0 6px;
+  font-size: var(--text-md);
+}
+
+.summary-preview-body table {
+  width: 100%;
+  margin: 10px 0;
+  border-collapse: collapse;
+}
+
+.summary-preview-body th,
+.summary-preview-body td {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.summary-preview-body th {
+  background: var(--surface-subtle);
+}
+
+.summary-preview-body blockquote {
+  margin: 10px 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.summary-preview-body ul,
+.summary-preview-body ol {
+  margin: 8px 0 8px 20px;
+}
+
+.summary-preview-body code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+}
+
+.task-exec-open.primary-button {
+  width: 100%;
+  justify-content: center;
+}

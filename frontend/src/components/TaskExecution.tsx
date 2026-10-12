@@ -14,7 +14,9 @@ const flowSteps: { keys: string[]; label: string }[] = [
   { keys: ['resolving'], label: '读取来源' },
   { keys: ['fetching_subtitle', 'downloading'], label: '获取内容' },
   { keys: ['transcribing'], label: '识别语音' },
-  { keys: ['writing', 'done'], label: '整理文案' },
+  { keys: ['writing'], label: '整理文案' },
+  // 总结是主产出，单独占一步：它要花时间，用户需要知道进度
+  { keys: ['summarizing', 'done'], label: '生成总结文档' },
 ]
 
 type StepState = 'done' | 'current' | 'pending'
@@ -25,11 +27,13 @@ type StepState = 'done' | 'current' | 'pending'
 export function TaskExecution({
   job,
   title,
+  onOpenSummary,
   onOpenDocument,
   onRetry,
 }: {
   job: Job
   title: string
+  onOpenSummary: (summaryId: string) => void
   onOpenDocument: (documentId: string) => void
   onRetry: (jobId: string) => void
 }) {
@@ -94,9 +98,19 @@ export function TaskExecution({
         })}
       </ol>
 
+      {/* 主产出排在最前面：这是用户真正要的东西 */}
+      {job.status === 'completed' && job.summary_id && (
+        <button
+          className="primary-button task-exec-open"
+          type="button"
+          onClick={() => onOpenSummary(job.summary_id as string)}
+        >
+          <FileText size={15} /> 查看总结文档
+        </button>
+      )}
       {job.status === 'completed' && job.document_id && (
         <button className="text-button task-exec-open" type="button" onClick={() => onOpenDocument(job.document_id as string)}>
-          <FileText size={15} /> 查看文案
+          <FileText size={15} /> 查看原始文案
         </button>
       )}
       {job.batch_id && job.status !== 'completed' && job.status !== 'queued' && job.status !== 'running' && (

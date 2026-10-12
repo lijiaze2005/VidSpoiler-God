@@ -1,10 +1,10 @@
-import { ArrowRight, CircleCheck, Film, FileUp, Link2, ListPlus, LoaderCircle, ShieldCheck, Sparkles, TriangleAlert } from 'lucide-react'
+import { ArrowRight, CircleCheck, FileText, FileUp, Link2, ListPlus, LoaderCircle, ShieldCheck, Sparkles, TriangleAlert } from 'lucide-react'
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { BatchExecution } from '../components/BatchExecution'
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal'
-import { PlatformBadge } from '../components/PlatformBadge'
+import { SummaryPreviewModal } from '../components/SummaryPreviewModal'
 import { TaskExecution } from '../components/TaskExecution'
 import { api } from '../lib/api'
 import { isOfflineMode } from '../lib/account'
@@ -14,10 +14,10 @@ import {
   useSummaryCatalog,
 } from '../components/SummaryOptionsPanel'
 import { jobDisplayTitle } from '../lib/jobDisplay'
-import type { SummaryOptions, SummaryStatus } from '../types'
+import type { SummaryDocument, SummaryOptions, SummaryStatus } from '../types'
 import { isRunningBatch } from '../lib/jobBatch'
 import { shortModelName } from '../lib/labels'
-import type { DocumentSummary, DocumentTitle, Job, JobBatch, JobBatchDetail, JobBatchPreflight, ModelCatalog, RecognitionModel } from '../types'
+import type { DocumentTitle, Job, JobBatch, JobBatchDetail, JobBatchPreflight, ModelCatalog, RecognitionModel } from '../types'
 
 function timeLabel(value: string) {
   return new Intl.DateTimeFormat('zh-CN', {
@@ -56,11 +56,14 @@ export function WorkbenchPage() {
   const [preferSubtitle, setPreferSubtitle] = useState(true)
   const [jobs, setJobs] = useState<Job[]>([])
   // 右栏「最近文案」只展示 5 条，所以只取第一页，不再把整个文案库拉回来
-  const [recentDocuments, setRecentDocuments] = useState<DocumentSummary[]>([])
   // 任务行、批次行要显示的标题：只按当前涉及的 document_id 查
   const [titles, setTitles] = useState<DocumentTitle[]>([])
   // 最近文案点击 → 文案预览弹窗
   const [docPreviewId, setDocPreviewId] = useState('')
+  // 任务完成后自动弹出的总结文档（主产出）
+  const [summaryPreviewId, setSummaryPreviewId] = useState('')
+  const [recentSummaries, setRecentSummaries] = useState<SummaryDocument[]>([])
+  const [summaryRefresh, setSummaryRefresh] = useState(0)
   // 本次会话刚提交的任务：刷新页面后清空，任务执行面板不会回显历史任务
   const [focusedJobId, setFocusedJobId] = useState('')
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null)
@@ -90,13 +93,11 @@ export function WorkbenchPage() {
     let active = true
     const load = () => Promise.all([
       api.jobs({ limit: 4 }),
-      api.documents({ limit: 5 }),
       api.batches({ limit: 20 }),
     ])
-      .then(([jobsPage, documentsPage, batchesPage]) => {
+      .then(([jobsPage, batchesPage]) => {
         if (!active) return
         setJobs(jobsPage.items)
-        setRecentDocuments(documentsPage.items)
         setRecentBatches(batchesPage.items)
       })
       .catch((reason: Error) => active && setError(reason.message))
@@ -348,6 +349,31 @@ export function WorkbenchPage() {
   const focusedJob = focusedJobId ? jobs.find((job) => job.id === focusedJobId) : undefined
   const current = activeJob ?? focusedJob ?? null
 
+  // 提取一完成就把总结文档推到用户面前，不必再去「总结文档」页里找
+  const announcedSummaryJob = useRef('')
+  useEffect(() => {
+    if (!current || current.status !== 'completed') return
+    const summaryId = current.summary_id
+    if (!summaryId || announcedSummaryJob.current === current.id) return
+    announcedSummaryJob.current = current.id
+    setSummaryPreviewId(summaryId)
+    // 新总结稿已经落库，顺手刷新「最近生成的总结文档」
+    setSummaryRefresh((value) => value + 1)
+  }, [current])
+
+  useEffect(() => {
+    let active = true
+    api
+      .summaries({ limit: 5 })
+      .then((page) => {
+        if (active) setRecentSummaries(page.items)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [summaryRefresh])
+
   async function retryJob(id: string) {
     setError('')
     try {
@@ -570,43 +596,35 @@ export function WorkbenchPage() {
 
         <section className="panel">
           <div className="section-heading">
-            <div><h2>最近文案</h2><p>接着上次继续校对</p></div>
-            <Link to="/library">查看全部 <ArrowRight size={15} /></Link>
+            <div><h2>最近生成的总结文档</h2><p>这个应用的主产出，点开可继续编辑或导出</p></div>
+            <Link to="/summaries">查看全部 <ArrowRight size={15} /></Link>
           </div>
-          {recentDocuments.length === 0 ? (
+          {recentSummaries.length === 0 ? (
             <div className="compact-empty">
-              <span>还没有文案</span>
-              <p>提取完成后会自动保存在这里。</p>
+              <span>还没有总结文档</span>
+              <p>提交一条视频链接，提取完成会自动生成并显示在这里。</p>
             </div>
           ) : (
             <div className="document-list">
-              {recentDocuments.map((document) => (
-                <Link
+              {recentSummaries.map((summary) => (
+                <button
                   className="document-row"
-                  to={`/documents/${document.id}`}
-                  state={{ from: '/', label: '工作台' }}
-                  key={document.id}
-                  onClick={(event) => { event.preventDefault(); setDocPreviewId(document.id) }}
+                  type="button"
+                  key={summary.id}
+                  onClick={() => setSummaryPreviewId(summary.id)}
                 >
-                  {/* 封面缩略图；没有封面或加载失败时露出底下的图标占位 */}
                   <span className="cover-thumb">
-                    <Film size={15} />
-                    {document.has_cover && (
-                      <img
-                        src={api.coverUrl(document.id)}
-                        alt=""
-                        loading="lazy"
-                        onError={(event) => { event.currentTarget.style.display = 'none' }}
-                      />
-                    )}
+                    <FileText size={15} />
                   </span>
                   <span className="document-info">
-                    <strong>{document.title}</strong>
-                    <small>{timeLabel(document.updated_at)} · {document.word_count} 字</small>
+                    <strong>{summary.title}</strong>
+                    <small>
+                      {timeLabel(summary.updated_at)} ·{' '}
+                      {summaryCatalog?.labels.doc_type[summary.doc_type] ?? summary.doc_type}
+                    </small>
                   </span>
-                  <PlatformBadge platform={document.platform} />
                   <ArrowRight size={16} />
-                </Link>
+                </button>
               ))}
             </div>
           )}
@@ -633,6 +651,7 @@ export function WorkbenchPage() {
             <TaskExecution
               job={current}
               title={jobDisplayTitle(current, titles)}
+        onOpenSummary={setSummaryPreviewId}
               onOpenDocument={setDocPreviewId}
               onRetry={retryJob}
             />
@@ -644,6 +663,13 @@ export function WorkbenchPage() {
       {docPreviewId && (
         <DocumentPreviewModal key={docPreviewId} documentId={docPreviewId} backTo="/" backLabel="工作台" onClose={() => setDocPreviewId('')} />
       )}
+    {summaryPreviewId && (
+      <SummaryPreviewModal
+        key={summaryPreviewId}
+        summaryId={summaryPreviewId}
+        onClose={() => setSummaryPreviewId('')}
+      />
+    )}
     </div>
   )
 }
