@@ -70,3 +70,24 @@ def test_repair_prompt_lists_missing_sections():
     )
     assert "## 一句话摘要" in user
     assert "只输出缺失的章节" in user
+
+
+def test_element_lines_are_rendered():
+    options = _options(elements=["table", "faq", "checklist"])
+    _, user = build_summary_prompt(options, "稿")
+    assert "至少 1 张表" in user
+    assert "常见问题" in user
+    assert "- [ ]" in user
+
+
+def test_no_elements_means_plain_paragraphs():
+    _, user = build_summary_prompt(_options(elements=[]), "稿")
+    assert "呈现方式" not in user
+
+
+def test_custom_prompt_is_appended_with_guard():
+    _, user = build_summary_prompt(_options(custom_prompt="多讲许可证怎么选"), "稿")
+    assert "多讲许可证怎么选" in user
+    # 自定义要求不能推翻硬规则
+    assert "不得编造" in user
+    assert "在不违反上面的章节结构" in user

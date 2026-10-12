@@ -79,6 +79,11 @@ export function WorkbenchPage() {
   const [summaryStatus, setSummaryStatus] = useState<SummaryStatus | null>(null)
   const [singleEstimate, setSingleEstimate] = useState<{ total: number; high: number; tokens: number } | null>(null)
   const offlineView = isOfflineMode()
+  // 预估只跟「详细程度」有关；用 ref 拿最新选项，避免在补充要求里打字就触发一轮预检请求
+  const optionsRef = useRef(summaryOptions)
+  useEffect(() => {
+    optionsRef.current = summaryOptions
+  }, [summaryOptions])
   const fileInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -147,13 +152,13 @@ export function WorkbenchPage() {
     const timer = window.setTimeout(() => {
       setPreflighting(true)
       setPreflightError('')
-      void api.preflightBatch(sources, summaryOptions)
+      void api.preflightBatch(sources, optionsRef.current)
         .then((result) => active && setBatchPreflight(result))
         .catch((reason: Error) => active && setPreflightError(reason.message))
         .finally(() => active && setPreflighting(false))
     }, 350)
     return () => { active = false; window.clearTimeout(timer) }
-  }, [batchSource, captureMode, summaryOptions])
+  }, [batchSource, captureMode, summaryOptions.detail, summaryOptions.doc_type])
 
   // 单条模式也先问一次预检：提交前就能给出粗估耗时与 token 量
   useEffect(() => {
@@ -165,7 +170,7 @@ export function WorkbenchPage() {
     }
     let active = true
     const timer = window.setTimeout(() => {
-      void api.preflightBatch([value], summaryOptions)
+      void api.preflightBatch([value], optionsRef.current)
         .then((result) => {
           if (!active) return
           setSingleEstimate({
@@ -177,7 +182,7 @@ export function WorkbenchPage() {
         .catch(() => active && setSingleEstimate(null))
     }, 700)
     return () => { active = false; window.clearTimeout(timer) }
-  }, [captureMode, source, summaryOptions])
+  }, [captureMode, source, summaryOptions.detail, summaryOptions.doc_type])
 
   function selectCaptureMode(next: 'single' | 'batch') {
     setCaptureMode(next)

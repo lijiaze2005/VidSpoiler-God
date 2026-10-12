@@ -35,11 +35,13 @@ export function defaultSummaryOptions(catalog: SummaryOptionCatalog | null): Sum
     return {
       doc_type: 'general',
       sections: [],
+      elements: [],
       detail: 'standard',
       timestamps: 'key',
       tone: 'neutral',
       language: 'zh',
       extras: [],
+      custom_prompt: '',
     }
   }
   const pick = (id: string) => {
@@ -54,11 +56,13 @@ export function defaultSummaryOptions(catalog: SummaryOptionCatalog | null): Sum
   return {
     doc_type: docType,
     sections: catalog.default_sections[docType] ?? [],
+    elements: pick('elements') as string[],
     detail: pick('detail') as string,
     timestamps: pick('timestamps') as string,
     tone: pick('tone') as string,
     language: pick('language') as string,
     extras: pick('extras') as string[],
+    custom_prompt: '',
   }
 }
 
@@ -78,6 +82,7 @@ export function describeSummaryOptions(
     label('doc_type', options.doc_type),
     options.sections.length ? `${options.sections.length} 个章节` : '',
     label('detail', options.detail),
+    options.elements.length ? `${options.elements.length} 种呈现` : '纯段落',
     options.extras.length
       ? `附${options.extras.map((id) => label('extras', id)).join('、')}`
       : '',
@@ -142,6 +147,16 @@ export function SummaryOptionsPanel({
       })
       return
     }
+    if (group.id === 'elements') {
+      // 呈现方式可以一个都不选（那就是纯段落），所以不做任何回落
+      onChange({
+        ...value,
+        elements: value.elements.includes(id)
+          ? value.elements.filter((item) => item !== id)
+          : [...value.elements, id],
+      })
+      return
+    }
     if (group.id === 'doc_type') {
       // 换文档类型就换上它的默认章节骨架，用户可以再改
       onChange({ ...value, doc_type: id, sections: catalog.default_sections[id] ?? [] })
@@ -152,7 +167,12 @@ export function SummaryOptionsPanel({
 
   const isActive = (group: SummaryOptionGroup, id: string) => {
     if (group.kind === 'multi') {
-      const current = group.id === 'sections' ? value.sections : value.extras
+      const current =
+        group.id === 'sections'
+          ? value.sections
+          : group.id === 'elements'
+            ? value.elements
+            : value.extras
       return current.includes(id)
     }
     const singles = {
@@ -198,6 +218,21 @@ export function SummaryOptionsPanel({
             </div>
           </div>
         ))}
+        <div className="option-group">
+          <div className="option-group-head">
+            <span>补充要求（可选）</span>
+            <small>用一句话指导模型，最多 500 字；不会推翻上面的章节结构</small>
+          </div>
+          <textarea
+            className="summary-custom-prompt"
+            value={value.custom_prompt}
+            maxLength={500}
+            rows={2}
+            placeholder="例如：重点讲清楚许可证怎么选；把提到的工具名单独列一行"
+            onChange={(event) => onChange({ ...value, custom_prompt: event.target.value })}
+            disabled={disabled}
+          />
+        </div>
         <p className="summary-options-note">
           <Sparkles size={14} /> 提取完成后会自动按这套要求生成总结文档，生成后还能继续编辑。
         </p>

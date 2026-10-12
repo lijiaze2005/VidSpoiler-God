@@ -41,6 +41,17 @@ _EXTRA_LINES = {
     "mindmap": "结尾附「思维导图」一级与二级标题的 Markdown 层级大纲",
 }
 
+# 呈现方式：只影响「怎么摆」，不改变写什么
+_ELEMENT_LINES = {
+    "table": "呈现方式：凡是能对比的内容（方案、优缺点、数据、时间节点）都要排成 Markdown 表格，全文至少 1 张表",
+    "checklist": "呈现方式：行动项与待办做成 Markdown 待办清单（- [ ]），每条末尾标 [mm:ss]",
+    "metrics": "呈现方式：正文开头先给一行关键指标，例如「时长 37 分钟 · 转写 1.3 万字 · 涉及 6 个话题」",
+    "glossary": "呈现方式：专有名词单独列成两列表格，列为「术语 | 一句话解释」",
+    "faq": "呈现方式：结尾用「**问：**…**答：**…」的形式给出 3~5 个常见问题",
+    "quotes": "呈现方式：原文金句用引用块（以 > 开头）单独成段，并在句尾标 [mm:ss]",
+    "recap": "呈现方式：每个章节末尾单独一行「> 小结：…」归纳本节",
+}
+
 PREFILL_TOKEN_LIMIT = 24_000
 CHUNK_TOKEN_LIMIT = 6_000
 MAX_CHUNKS = 12
@@ -60,6 +71,12 @@ def _requirement_lines(options: SummaryOptions) -> list[str]:
         "只用转写稿中出现的信息，不得编造；信息不足时写「原文未提及」",
     ]
     lines.extend(_EXTRA_LINES[item] for item in options.extras)
+    lines.extend(_ELEMENT_LINES[item] for item in options.elements)
+    if options.custom_prompt:
+        lines.append(
+            "用户补充要求（在不违反上面的章节结构与「不得编造」的前提下尽量满足）："
+            f"{options.custom_prompt}"
+        )
     return lines
 
 

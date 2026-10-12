@@ -340,7 +340,15 @@ export interface SummaryOptionChoice {
 }
 
 export interface SummaryOptionGroup {
-  id: 'doc_type' | 'sections' | 'detail' | 'timestamps' | 'tone' | 'language' | 'extras'
+  id:
+    | 'doc_type'
+    | 'sections'
+    | 'elements'
+    | 'detail'
+    | 'timestamps'
+    | 'tone'
+    | 'language'
+    | 'extras'
   label: string
   kind: 'single' | 'multi'
   choices: SummaryOptionChoice[]
@@ -352,18 +360,26 @@ export interface SummaryOptionCatalog {
   defaults: Record<string, string | string[]>
   /** 文档类型 → 默认章节骨架；换类型时界面据此重置章节。 */
   default_sections: Record<string, string[]>
-  labels: { doc_type: Record<string, string>; sections: Record<string, string> }
+  labels: {
+    doc_type: Record<string, string>
+    sections: Record<string, string>
+    elements: Record<string, string>
+  }
 }
 
 /** 提交任务或重新生成时传给后端的选项；字段名与后端一一对应。 */
 export interface SummaryOptions {
   doc_type: string
   sections: string[]
+  /** 呈现方式：数据表 / 待办清单 / 关键指标 / 术语表 / 常见问答 / 金句卡 / 章节小结 */
+  elements: string[]
   detail: string
   timestamps: string
   tone: string
   language: string
   extras: string[]
+  /** 用户自己填的补充要求（可选，最多 500 字） */
+  custom_prompt: string
 }
 
 export interface SummaryStatus {

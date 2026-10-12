@@ -1,7 +1,9 @@
 import pytest
 
 from app.domain.summary_options import (
+    DEFAULT_ELEMENTS,
     DEFAULT_SECTIONS,
+    MAX_CUSTOM_PROMPT,
     SummaryOptionsError,
     default_options,
     options_catalog,
@@ -64,6 +66,7 @@ def test_catalog_exposes_groups_and_defaults():
     assert [group["id"] for group in catalog["groups"]] == [
         "doc_type",
         "sections",
+        "elements",
         "detail",
         "timestamps",
         "tone",
@@ -72,3 +75,37 @@ def test_catalog_exposes_groups_and_defaults():
     ]
     assert catalog["defaults"]["doc_type"] == "general"
     assert catalog["default_sections"]["general"] == list(DEFAULT_SECTIONS["general"])
+
+
+def test_elements_default_and_can_be_cleared():
+    assert default_options().elements == DEFAULT_ELEMENTS
+    # 明确传空数组 = 用户不要任何结构化呈现，这里不该回落成默认值
+    assert parse_summary_options({"elements": []}).elements == ()
+    assert parse_summary_options({"elements": ["table", "recap"]}).elements == (
+        "table",
+        "recap",
+    )
+
+
+def test_unknown_element_is_rejected():
+    with pytest.raises(SummaryOptionsError) as excinfo:
+        parse_summary_options({"elements": ["not-an-element"]})
+    assert "elements" in str(excinfo.value)
+
+
+def test_custom_prompt_is_trimmed_and_limited():
+    assert parse_summary_options({"custom_prompt": "  重点讲许可证  "}).custom_prompt == (
+        "重点讲许可证"
+    )
+    assert parse_summary_options({}).custom_prompt == ""
+    with pytest.raises(SummaryOptionsError) as excinfo:
+        parse_summary_options({"custom_prompt": "字" * (MAX_CUSTOM_PROMPT + 1)})
+    assert "补充要求" in str(excinfo.value)
+
+
+def test_catalog_lists_elements_group():
+    catalog = options_catalog()
+    ids = [group["id"] for group in catalog["groups"]]
+    assert "elements" in ids
+    assert catalog["defaults"]["elements"] == list(DEFAULT_ELEMENTS)
+    assert catalog["labels"]["elements"]["table"] == "数据表 / 对比表"

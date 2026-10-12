@@ -28,11 +28,16 @@ class SummaryOptionsPayload(BaseModel):
 
     doc_type: str = "general"
     sections: list[str] | None = None
+    # 呈现方式：数据表 / 待办清单 / 关键指标 / 术语表 / 常见问答 / 金句卡 / 章节小结
+    # 留空表示「纯段落」，不回落默认值
+    elements: list[str] | None = None
     detail: str = "standard"
     timestamps: str = "key"
     tone: str = "neutral"
     language: str = "zh"
     extras: list[str] = Field(default_factory=list)
+    # 用户自己填的补充要求（可选，最多 500 字），用来指导模型但不推翻结构要求
+    custom_prompt: str = ""
 
     @model_validator(mode="after")
     def _validate_option_ids(self) -> SummaryOptionsPayload:
