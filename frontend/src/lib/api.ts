@@ -1,5 +1,7 @@
 import type {
   AppSettings,
+  AccountSession,
+  AccountStatus,
   AuthorPage,
   Connector,
   CredentialStatus,
@@ -182,6 +184,26 @@ export const api = {
     request<Job>(`/api/jobs/${jobId}/retry-summary`, { method: 'POST' }),
   summaryExportUrl: (id: string, format: 'docx' | 'pdf') =>
     `/api/summaries/${id}/export?format=${format}`,
+  /** 账号：登录态、注册、登录、退出、余额（余额要等计费阶段）。 */
+  accountStatus: () => request<AccountStatus>('/api/account'),
+  accountRegister: (payload: {
+    phone: string
+    password: string
+    password_confirm: string
+    nickname?: string
+  }) =>
+    request<AccountSession>('/api/account/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  accountLogin: (payload: { phone: string; password: string }) =>
+    request<AccountSession>('/api/account/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  accountLogout: () => request<{ logged_in: boolean }>('/api/account/logout', { method: 'POST' }),
+  accountBalance: () =>
+    request<{ balance_seconds: number | null; note: string }>('/api/account/balance'),
   /** 原始音轨的播放地址；未保留时该地址返回 404。 */
   mediaUrl: (id: string) => `/api/documents/${id}/media`,
   /** 来源作品封面图；没有封面时该地址返回 404。 */

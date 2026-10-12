@@ -7,6 +7,7 @@ import { DocumentPreviewModal } from '../components/DocumentPreviewModal'
 import { PlatformBadge } from '../components/PlatformBadge'
 import { TaskExecution } from '../components/TaskExecution'
 import { api } from '../lib/api'
+import { isOfflineMode } from '../lib/account'
 import {
   defaultSummaryOptions,
   SummaryOptionsPanel,
@@ -77,6 +78,7 @@ export function WorkbenchPage() {
   const [summaryOptions, setSummaryOptions] = useState<SummaryOptions>(() => defaultSummaryOptions(null))
   const [summaryStatus, setSummaryStatus] = useState<SummaryStatus | null>(null)
   const [singleEstimate, setSingleEstimate] = useState<{ total: number; high: number; tokens: number } | null>(null)
+  const offlineView = isOfflineMode()
   const fileInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -394,6 +396,11 @@ export function WorkbenchPage() {
           </button>
         </div>
         <form onSubmit={submit}>
+          {offlineView && (
+            <p className="batch-preflight issues" role="alert">
+              <TriangleAlert size={15} /> 当前是「只看本机内容」模式：不能提交新任务；要提交请先登录账号。
+            </p>
+          )}
           {summaryBlocked && summaryStatus && (
             <p className="batch-preflight issues" role="alert">
               <TriangleAlert size={15} /> {summaryStatus.message}

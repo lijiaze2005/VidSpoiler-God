@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from app.api.account import require_login
 from app.application.estimate import EstimateBook, estimate_summary_tokens
 from app.application.exporters import export_document, export_document_file, export_summary
 from app.application.pagination import (
@@ -158,6 +159,7 @@ def health() -> dict[str, str]:
 def enqueue_job(payload: JobCreate, session: SessionDep) -> Job:
     if payload.source_type == "file":
         raise HTTPException(status_code=400, detail="本地文件必须通过文件选择器导入")
+    require_login()
     ensure_summary_ready()
     payload.model_id = validated_model_id(payload.model_id)
     return create_job(session, payload)
@@ -192,6 +194,7 @@ def preflight_batch(payload: JobBatchPreflightRequest, session: SessionDep) -> J
     status_code=status.HTTP_201_CREATED,
 )
 def enqueue_job_batch(payload: JobBatchCreate, session: SessionDep) -> JobBatchDetailRead:
+    require_login()
     ensure_summary_ready()
     payload.model_id = validated_model_id(payload.model_id)
     try:
@@ -287,6 +290,7 @@ async def upload_job(
     summary_options: Annotated[str | None, Form()] = None,
 ) -> Job:
     original_name = file.filename or "media"
+    require_login()
     ensure_summary_ready()
     try:
         options_payload = (
@@ -857,6 +861,7 @@ def summary_status() -> SummaryStatusRead:
 def retry_summary(job_id: str, session: SessionDep) -> Job:
     """只重跑总结阶段：文案已经在库里，不重新下载、也不重新识别。"""
 
+    require_login()
     ensure_summary_ready()
     job = session.get(Job, job_id)
     if job is None:
@@ -985,6 +990,7 @@ def regenerate_summary(
 ) -> Job:
     """换一套选项重新生成：产出新文档，旧稿保留，便于对照。"""
 
+    require_login()
     ensure_summary_ready()
     summary = _summary_or_404(session, summary_id)
     document = session.get(Document, summary.document_id)

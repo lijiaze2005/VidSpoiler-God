@@ -399,3 +399,21 @@ export interface SummaryDetail extends SummaryDocument {
   document_title: string
   platform: string
 }
+
+/** 本机登录态：界面据此决定显示登录页还是主界面。 */
+export interface AccountStatus {
+  logged_in: boolean
+  phone: string
+  expires_at: string | null
+  /** 账号服务端地址（本机开发默认 http://127.0.0.1:8000）。 */
+  server_base_url: string
+  /** 服务端是否可达：不可达时界面要给出可操作的提示。 */
+  server_reachable: boolean
+}
+
+export interface AccountSession {
+  logged_in: boolean
+  phone: string
+  nickname?: string
+  expires_at: string | null
+}

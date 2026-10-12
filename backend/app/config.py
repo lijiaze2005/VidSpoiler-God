@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-chat"
     deepseek_base_url: str = "https://api.deepseek.com"
 
+    # 账号服务端（Django）的地址：本机开发指向本机的 8000，将来上线改成云主机地址
+    server_base_url: str = "http://127.0.0.1:8000"
+    server_timeout_seconds: float = 15.0
+
     model_config = SettingsConfigDict(
         env_prefix="VTW_",
         case_sensitive=False,

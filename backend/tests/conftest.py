@@ -31,3 +31,15 @@ def stub_summary_provider(monkeypatch):
             return Completion(text=body, prompt_tokens=1, completion_tokens=1)
 
     monkeypatch.setattr(worker_module, "build_summary_client", lambda: _StubProvider())
+
+
+@pytest.fixture(autouse=True)
+def stub_logged_in_account(monkeypatch):
+    """测试默认视为「已登录」：登录门本身由 tests/test_account_api.py 覆盖。
+
+    没有这道桩，每个提交任务的用例都得先造一份登录态，噪音远大于收益。
+    """
+
+    from app.api import account as account_module
+
+    monkeypatch.setattr(account_module, "read_token", lambda: "test-token")

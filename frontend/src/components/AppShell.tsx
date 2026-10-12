@@ -13,7 +13,8 @@ import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 
 import { api } from '../lib/api'
-import type { AppSettings, UpdateState } from '../types'
+import { leaveOfflineMode } from '../lib/account'
+import type { AccountStatus, AppSettings, UpdateState } from '../types'
 
 const navigation = [
   { to: '/', label: '工作台', icon: Plus },
@@ -65,6 +66,30 @@ export function AppShell() {
   // 版本号来自 /api/health（最稳的一个接口），更新提示来自 /api/updates
   const [version, setVersion] = useState('')
   const [update, setUpdate] = useState<UpdateState | null>(null)
+  const [account, setAccount] = useState<AccountStatus | null>(null)
+
+  // 侧栏底部显示当前账号：登录状态与退出入口都放在显眼处
+  useEffect(() => {
+    api
+      .accountStatus()
+      .then(setAccount)
+      .catch(() => setAccount(null))
+  }, [])
+
+  async function signOut() {
+    try {
+      await api.accountLogout()
+    } catch {
+      // 服务端不可达也要让本机退出登录
+    }
+    leaveOfflineMode()
+    window.location.reload()
+  }
+
+  function goLogin() {
+    leaveOfflineMode()
+    window.location.reload()
+  }
 
   // 移动端从长列表切换页面时回到页首，避免新页面从旧滚动位置开始。
   useEffect(() => {
@@ -189,6 +214,31 @@ export function AppShell() {
         </nav>
 
         <div className="sidebar-footer">
+          <div className="sidebar-account">
+            <span className="account-label">账号</span>
+            {account?.logged_in ? (
+              <>
+                <strong>{account.phone}</strong>
+                <div className="account-actions">
+                  <a className="text-button" href="/admin/" target="_blank" rel="noreferrer">
+                    管理后台
+                  </a>
+                  <button className="text-button" type="button" onClick={() => void signOut()}>
+                    退出登录
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <strong>未登录</strong>
+                <div className="account-actions">
+                  <button className="text-button" type="button" onClick={goLogin}>
+                    去登录
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <div className="footer-row">
             <div className="privacy-note">
               <span className="status-dot ready" />
