@@ -4,6 +4,7 @@ import { Link, useLocation, useParams } from 'react-router-dom'
 
 import { PlatformBadge } from '../components/PlatformBadge'
 import { api } from '../lib/api'
+import { DocumentExportPreview } from '../components/ExportPreviewModal'
 import { transcriptAsText } from '../lib/textFormatting'
 import type { DocumentDetail, EditorNavState, TranscriptSegment } from '../types'
 
@@ -55,6 +56,8 @@ export function EditorPage() {
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(true)
   const [exporting, setExporting] = useState('')
+  // Word / PDF 先预览再下载：预览用的是保存后的内容，所以点之前先落盘一次
+  const [exportPreviewOpen, setExportPreviewOpen] = useState(false)
   const [copiedSource, setCopiedSource] = useState(false)
   const [formatting, setFormatting] = useState(false)
   const [restoring, setRestoring] = useState(false)
@@ -189,6 +192,20 @@ export function EditorPage() {
       setActionError(reason instanceof Error ? reason.message : '导出失败，请稍后重试')
     } finally {
       setExporting('')
+    }
+  }
+
+  /** Word / PDF：先保存并弹出预览，确认后再从预览里下载 */
+  async function openExportPreview() {
+    if (!document) return
+    setActionError('')
+    setActionMessage('')
+    try {
+      const current = await persistDocument()
+      if (!current) return
+      setExportPreviewOpen(true)
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : '保存失败，请稍后重试')
     }
   }
 
@@ -498,9 +515,15 @@ export function EditorPage() {
           <h2>文案信息</h2>
           <div className="inspector-block"><span>原视频时长</span><strong>{duration(document.duration_seconds)}</strong><small>用于估算校对所需时间</small></div>
           <div className="inspector-block"><span>识别原文</span><strong>已保留</strong><small>导出 JSON 时会附带识别原文，方便对比改动前后</small></div>
-<div className="inspector-block"><span>导出格式</span><div className="format-chips">{(['txt', 'srt', 'vtt', 'json', 'docx', 'pdf'] as const).map((format) => <button key={format} type="button" onClick={() => void download(format)} disabled={Boolean(exporting)}>{exporting === format ? '…' : format.toUpperCase()}</button>)}</div></div>
+<div className="inspector-block"><span>导出格式</span><div className="format-chips">{(['txt', 'srt', 'vtt', 'json', 'docx', 'pdf'] as const).map((format) => <button key={format} type="button" onClick={() => { if (format === 'docx' || format === 'pdf') { void openExportPreview(); return } void download(format) }} disabled={Boolean(exporting)} title={format === 'docx' || format === 'pdf' ? '先预览，再下载' : undefined}>{exporting === format ? '…' : format.toUpperCase()}</button>)}</div></div>
         </aside>
       </div>
+      {exportPreviewOpen && document && (
+        <DocumentExportPreview
+          documentId={document.id}
+          onClose={() => setExportPreviewOpen(false)}
+        />
+      )}
     </div>
   )
 }

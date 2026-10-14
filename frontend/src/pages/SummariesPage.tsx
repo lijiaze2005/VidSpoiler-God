@@ -1,8 +1,9 @@
-import { FileDown, FileText, LoaderCircle, Printer, Search, Trash2 } from 'lucide-react'
+import { FileDown, FileText, LoaderCircle, PencilLine, Search, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import { EmptyState } from '../components/EmptyState'
+import { SummaryExportPreview } from '../components/ExportPreviewModal'
 import { LoadMore } from '../components/LoadMore'
 import { useSummaryCatalog } from '../components/SummaryOptionsPanel'
 import { api } from '../lib/api'
@@ -34,6 +35,8 @@ export function SummariesPage() {
   const [docType, setDocType] = useState('')
   const [error, setError] = useState('')
   const [busyId, setBusyId] = useState('')
+  // 导出前先看一遍：这里存的是要预览的总结稿 id
+  const [exportPreviewId, setExportPreviewId] = useState('')
 
   const load = useCallback(
     async (reset: boolean) => {
@@ -134,6 +137,7 @@ export function SummariesPage() {
               <button
                 className="summary-main"
                 type="button"
+                title="点击查看编辑"
                 onClick={() => navigate(`/summaries/${summary.id}`)}
               >
                 <span className="summary-title">{summary.title}</span>
@@ -152,23 +156,21 @@ export function SummariesPage() {
                   <time dateTime={summary.created_at}>
                     {timeFormatter.format(new Date(summary.created_at))}
                   </time>
+                  {/* 整行可点，但右边还有 Word/PDF 按钮，容易让人以为只能导出：这里把「点进编辑」说明白 */}
+                  <span className="summary-open-hint">
+                    <PencilLine size={12} /> 点击查看编辑
+                  </span>
                 </span>
               </button>
               <div className="summary-actions">
-                <a
+                <button
                   className="text-button"
-                  href={api.summaryExportUrl(summary.id, 'docx')}
-                  title="导出 Word"
+                  type="button"
+                  onClick={() => setExportPreviewId(summary.id)}
+                  title="先预览，再下载 Word / PDF"
                 >
-                  <FileDown size={15} /> Word
-                </a>
-                <a
-                  className="text-button"
-                  href={api.summaryExportUrl(summary.id, 'pdf')}
-                  title="导出 PDF"
-                >
-                  <Printer size={15} /> PDF
-                </a>
+                  <FileDown size={15} /> 导出
+                </button>
                 <button
                   className="text-button danger"
                   type="button"
@@ -189,6 +191,13 @@ export function SummariesPage() {
       )}
 
       {cursor && <LoadMore label="加载更多" loading={loading} onLoad={() => void load(false)} />}
+      {exportPreviewId && (
+        <SummaryExportPreview
+          key={exportPreviewId}
+          summaryId={exportPreviewId}
+          onClose={() => setExportPreviewId('')}
+        />
+      )}
     </section>
   )
 }

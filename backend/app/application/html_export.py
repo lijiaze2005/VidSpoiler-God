@@ -16,7 +16,7 @@ from docx import Document as DocxDocument
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Pt, RGBColor
+from docx.shared import Mm, Pt, RGBColor
 
 HEADING_TAGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4}
 # blockquote 单独处理（要区成引用块），这里只放普通段落与代码块
@@ -340,6 +340,15 @@ def render_docx(
     subtitle: str | None = None,
 ) -> bytes:
     document = DocxDocument()
+    # 页面几何要和 PDF 打印样式一致（A4，上下 18mm、左右 16mm）。
+    # python-docx 默认是 Letter + 1 英寸边距，不设的话「预览看到的页数」和 Word 里对不上。
+    page = document.sections[0]
+    page.page_width = Mm(210)
+    page.page_height = Mm(297)
+    page.top_margin = Mm(18)
+    page.bottom_margin = Mm(18)
+    page.left_margin = Mm(16)
+    page.right_margin = Mm(16)
     normal = document.styles["Normal"]
     normal.font.name = EAST_ASIA_FONT
     normal.font.size = Pt(11)

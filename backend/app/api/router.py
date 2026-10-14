@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import UTC, datetime
 from importlib.util import find_spec
@@ -43,6 +44,7 @@ from app.application.services import (
     create_job_batch,
     delete_document,
     delete_job_record,
+    effective_deepseek_api_key,
     export_documents_bundle,
     find_document_media,
     get_document,
@@ -63,6 +65,7 @@ from app.application.services import (
     retry_job,
     serialize_job_batch,
     update_settings,
+    verify_deepseek_api_key,
 )
 from app.application.summary_text import html_to_markdown
 from app.application.sync_service import record_deletion
@@ -104,22 +107,20 @@ from app.schemas import (
 
 router = APIRouter(prefix="/api")
 SessionDep = Annotated[Session, Depends(get_session)]
+logger = logging.getLogger(__name__)
 
 # 任务结束后不需要再报「还要等多久」
 ACTIVE_JOB_STATUSES = {JobStatus.QUEUED.value, JobStatus.RUNNING.value}
 
 
-def ensure_summary_ready() -> None:
+def ensure_summary_ready(session: Session) -> None:
     """没配 DeepSeek Key 就不让提交：总结是必做步骤，提交了也只会白跑一趟。"""
 
-    if settings.deepseek_ready:
+    if effective_deepseek_api_key(session).strip():
         return
     raise HTTPException(
         status_code=400,
-        detail=(
-            f"尚未配置 DeepSeek API Key：请在 {settings.env_file_path} 里填写 "
-            "VTW_DEEPSEEK_API_KEY 后重启应用"
-        ),
+        detail="尚未配置 DeepSeek API Key：请在右上角设置里填写你的 Key（只保存在本机）",
     )
 
 
@@ -161,7 +162,7 @@ def enqueue_job(payload: JobCreate, session: SessionDep) -> Job:
     if payload.source_type == "file":
         raise HTTPException(status_code=400, detail="本地文件必须通过文件选择器导入")
     require_login()
-    ensure_summary_ready()
+    ensure_summary_ready(session)
     payload.model_id = validated_model_id(payload.model_id)
     return create_job(session, payload)
 
@@ -179,12 +180,11 @@ def preflight_batch(payload: JobBatchPreflightRequest, session: SessionDep) -> J
     }
     # 提交时还读不到真实时长与字数，按「短视频约 4000 字」估一个量级
     result.estimated_tokens = len(valid) * estimate_summary_tokens("字" * 4000, options)
-    if not settings.deepseek_ready:
+    if not effective_deepseek_api_key(session).strip():
         result.can_submit = False
         result.summary_ready = False
         result.summary_error = (
-            f"尚未配置 DeepSeek API Key：请在 {settings.env_file_path} 里填写 "
-            "VTW_DEEPSEEK_API_KEY 后重启应用"
+            "尚未配置 DeepSeek API Key：请在右上角设置里填写你的 Key（只保存在本机）"
         )
     return result
 
@@ -196,7 +196,7 @@ def preflight_batch(payload: JobBatchPreflightRequest, session: SessionDep) -> J
 )
 def enqueue_job_batch(payload: JobBatchCreate, session: SessionDep) -> JobBatchDetailRead:
     require_login()
-    ensure_summary_ready()
+    ensure_summary_ready(session)
     payload.model_id = validated_model_id(payload.model_id)
     try:
         batch = create_job_batch(session, payload)
@@ -292,7 +292,7 @@ async def upload_job(
 ) -> Job:
     original_name = file.filename or "media"
     require_login()
-    ensure_summary_ready()
+    ensure_summary_ready(session)
     try:
         options_payload = (
             SummaryOptionsPayload.model_validate_json(summary_options)
@@ -680,6 +680,7 @@ def download_export(
     document_id: str,
     session: SessionDep,
     file_format: Annotated[str, Query(alias="format")] = "txt",
+    inline: Annotated[bool, Query()] = False,
 ) -> Response:
     document = get_document(session, document_id)
     if not document:
@@ -692,7 +693,7 @@ def download_export(
             )
         except PdfExportError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        return _attachment(content, media_type, f"{document.title}.{extension}")
+        return _attachment(content, media_type, f"{document.title}.{extension}", inline=inline)
     # 与编辑页、预览同一份正文规则（一行一句；整理过的段落之间空行）
     try:
         content, media_type, extension = export_document(
@@ -805,7 +806,7 @@ def connectors(session: SessionDep) -> list[dict[str, str]]:
 
 
 @router.get("/settings")
-def get_settings(session: SessionDep) -> dict[str, str | bool]:
+def get_settings(session: SessionDep) -> dict[str, object]:
     return read_settings(session)
 
 
@@ -813,8 +814,28 @@ def get_settings(session: SessionDep) -> dict[str, str | bool]:
 def patch_settings(
     payload: SettingPatch,
     session: SessionDep,
-) -> dict[str, str | bool]:
-    return update_settings(session, payload)
+) -> dict[str, object]:
+    """保存设置。填了新的 DeepSeek Key 时顺手校验一次，把结果一起回给前端。"""
+
+    updated = update_settings(session, payload)
+    if payload.deepseek_api_key:
+        logger.info("收到 DeepSeek Key：长度 %s", len(payload.deepseek_api_key.strip()))
+        ok, message = verify_deepseek_api_key(payload.deepseek_api_key.strip())
+        updated["deepseek_key_check"] = {"ok": ok, "message": message}
+    elif payload.deepseek_api_key == "":
+        logger.info("收到清除 DeepSeek Key 的请求")
+    return updated
+
+
+@router.post("/settings/verify-deepseek")
+def verify_deepseek(session: SessionDep) -> dict[str, object]:
+    """校验当前生效的 DeepSeek Key（不传新 Key 时就用它）。"""
+
+    key = effective_deepseek_api_key(session).strip()
+    if not key:
+        return {"ok": False, "message": "还没有配置 DeepSeek API Key"}
+    ok, message = verify_deepseek_api_key(key)
+    return {"ok": ok, "message": message}
 
 
 def _jobs_with_remaining(session: Session, jobs: list[Job]) -> list[JobRead]:
@@ -841,10 +862,10 @@ def summary_options() -> dict[str, object]:
 
 
 @router.get("/summary-status", response_model=SummaryStatusRead)
-def summary_status() -> SummaryStatusRead:
-    """前端据此提示用户「Key 配了没」，没配时给出 .env.local 的绝对路径。"""
+def summary_status(session: SessionDep) -> SummaryStatusRead:
+    """前端据此提示用户「Key 配了没」，没配时给出引导。"""
 
-    ready = settings.deepseek_ready
+    ready = bool(effective_deepseek_api_key(session).strip())
     return SummaryStatusRead(
         ready=ready,
         model=settings.deepseek_model,
@@ -852,8 +873,7 @@ def summary_status() -> SummaryStatusRead:
         message=(
             "已配置 DeepSeek，提交后会自动生成总结文档"
             if ready
-            else f"尚未配置 DeepSeek API Key：请在 {settings.env_file_path} 里填写 "
-            "VTW_DEEPSEEK_API_KEY 后重启应用"
+            else "尚未配置 DeepSeek API Key：请在右上角设置里填写你的 Key（只保存在本机）"
         ),
     )
 
@@ -863,7 +883,7 @@ def retry_summary(job_id: str, session: SessionDep) -> Job:
     """只重跑总结阶段：文案已经在库里，不重新下载、也不重新识别。"""
 
     require_login()
-    ensure_summary_ready()
+    ensure_summary_ready(session)
     job = session.get(Job, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -993,7 +1013,7 @@ def regenerate_summary(
     """换一套选项重新生成：产出新文档，旧稿保留，便于对照。"""
 
     require_login()
-    ensure_summary_ready()
+    ensure_summary_ready(session)
     summary = _summary_or_404(session, summary_id)
     document = session.get(Document, summary.document_id)
     if document is None:
@@ -1016,13 +1036,24 @@ def regenerate_summary(
     return job
 
 
-def _attachment(content: bytes, media_type: str, filename: str) -> Response:
-    """带中文文件名的下载响应：文件名按 RFC 5987 编码，浏览器才不会乱码。"""
+def _attachment(
+    content: bytes,
+    media_type: str,
+    filename: str,
+    *,
+    inline: bool = False,
+) -> Response:
+    """带中文文件名的下载响应：文件名按 RFC 5987 编码，浏览器才不会乱码。
 
+    `inline=True` 时给预览用：PDF 会在浏览器里直接渲染出真实页面（A4、页边距、分页），
+    这样「预览」就是「导出文件」本身，而不是另画一个像它的界面。
+    """
+
+    disposition = "inline" if inline else "attachment"
     return Response(
         content=content,
         media_type=media_type,
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+        headers={"Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(filename)}"},
     )
 
 
@@ -1031,6 +1062,7 @@ def download_summary_export(
     summary_id: str,
     session: SessionDep,
     file_format: Annotated[str, Query(alias="format")] = "docx",
+    inline: Annotated[bool, Query()] = False,
 ) -> Response:
     """导出总结稿：Word 或 PDF，随点随生成，不长期落盘。"""
 
@@ -1047,4 +1079,4 @@ def download_summary_export(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PdfExportError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return _attachment(content, media_type, f"{summary.title}.{extension}")
+    return _attachment(content, media_type, f"{summary.title}.{extension}", inline=inline)

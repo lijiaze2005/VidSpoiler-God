@@ -184,6 +184,9 @@ export const api = {
     request<Job>(`/api/jobs/${jobId}/retry-summary`, { method: 'POST' }),
   summaryExportUrl: (id: string, format: 'docx' | 'pdf') =>
     `/api/summaries/${id}/export?format=${format}`,
+  /** 内联预览：返回的是真正的 PDF（浏览器按真实页面渲染），用于「先预览再导出」 */
+  summaryPreviewUrl: (id: string) => `/api/summaries/${id}/export?format=pdf&inline=1`,
+  documentPreviewUrl: (id: string) => `/api/documents/${id}/export?format=pdf&inline=1`,
   /** 账号：登录态、注册、登录、退出、余额（余额要等计费阶段）。 */
   accountStatus: () => request<AccountStatus>('/api/account'),
   accountRegister: (payload: {
@@ -229,6 +232,9 @@ export const api = {
   settings: () => request<AppSettings>('/api/settings'),
   updateSettings: (payload: Partial<AppSettings>) =>
     request<AppSettings>('/api/settings', { method: 'PATCH', body: JSON.stringify(payload) }),
+  /** 校验当前生效的 DeepSeek Key（免费接口，不消耗额度） */
+  verifyDeepseekKey: () =>
+    request<{ ok: boolean; message: string }>('/api/settings/verify-deepseek', { method: 'POST' }),
   models: () => request<ModelCatalog>('/api/models'),
   downloadModel: (id: string) =>
     request<InstallProgress>(`/api/models/${id}/download`, { method: 'POST' }),

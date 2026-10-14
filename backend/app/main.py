@@ -1,3 +1,4 @@
+import logging
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,6 +18,34 @@ from app.application.sync_worker import sync_worker
 from app.application.worker import local_worker
 from app.config import settings
 from app.infrastructure.database import init_database
+
+
+def _configure_file_logging() -> None:
+    """把日志同时写进数据目录的 logs/app.log。
+
+    打包版常驻托盘、没有控制台；源码版是隐藏窗口起的，一样看不到输出。
+    排查「用户填的东西后端到底收到了什么」这类问题时，日志文件是唯一抓手。
+    """
+
+    log_dir = settings.data_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    target = log_dir / "app.log"
+    root = logging.getLogger()
+    if any(
+        isinstance(handler, logging.FileHandler)
+        and Path(getattr(handler, "baseFilename", "")) == target
+        for handler in root.handlers
+    ):
+        return
+    handler = logging.FileHandler(target, encoding="utf-8")
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+
+
+_configure_file_logging()
 
 
 @asynccontextmanager

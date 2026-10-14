@@ -16,7 +16,6 @@ import {
   ListOrdered,
   LoaderCircle,
   Minus,
-  Printer,
   Quote,
   Redo2,
   RefreshCw,
@@ -35,6 +34,7 @@ import {
   SummaryOptionsPanel,
   useSummaryCatalog,
 } from '../components/SummaryOptionsPanel'
+import { ExportPreviewModal } from '../components/ExportPreviewModal'
 import { api } from '../lib/api'
 import { copyText } from '../lib/clipboard'
 import type { SummaryDetail, SummaryOptions } from '../types'
@@ -86,6 +86,20 @@ export function SummaryEditorPage() {
   const [error, setError] = useState('')
   const [regenOptions, setRegenOptions] = useState<SummaryOptions | null>(null)
   const [regenerating, setRegenerating] = useState(false)
+  // 导出前先看预览：用编辑器里的当前内容，未保存的改动也会带进去
+  const [exportOpen, setExportOpen] = useState(false)
+
+  /** 导出前先把改动落盘：预览和下载的必须是同一份内容 */
+  async function openExportPreview() {
+    if (!summary) return
+    setError('')
+    try {
+      if (dirty) await save()
+      setExportOpen(true)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存失败，请稍后重试')
+    }
+  }
   const loadedId = useRef('')
 
   const editor = useEditor({
@@ -230,12 +244,9 @@ export function SummaryEditorPage() {
           <button className="secondary-button" type="button" onClick={() => void save()} disabled={saving || !dirty}>
             {saving ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />} 保存
           </button>
-          <a className="secondary-button" href={api.summaryExportUrl(summary.id, 'docx')}>
-            <FileDown size={16} /> Word
-          </a>
-          <a className="secondary-button" href={api.summaryExportUrl(summary.id, 'pdf')}>
-            <Printer size={16} /> PDF
-          </a>
+          <button className="secondary-button" type="button" onClick={() => void openExportPreview()}>
+            <FileDown size={16} /> 导出
+          </button>
           <button
             className="secondary-button"
             type="button"
@@ -425,6 +436,18 @@ export function SummaryEditorPage() {
           </button>
         </aside>
       </div>
+      {exportOpen && editor && (
+        <ExportPreviewModal
+          title={title || summary.title}
+          subtitle={`来源：${summary.document_title}`}
+          previewUrl={api.summaryPreviewUrl(summary.id)}
+          exports={[
+            { label: '下载 Word', url: api.summaryExportUrl(summary.id, 'docx') },
+            { label: '下载 PDF', url: api.summaryExportUrl(summary.id, 'pdf') },
+          ]}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
     </section>
   )
 }
