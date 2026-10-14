@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 
 import { api } from '../lib/api'
 import type { SummaryOptionCatalog, SummaryOptionGroup, SummaryOptions } from '../types'
+import { PromptTemplatePicker } from './PromptTemplatePicker'
 
 // 总结要求面板：用户只勾选项，不写提示词。
 // 选项清单由后端下发（/api/summary-options），前端不硬编码取值，
@@ -274,6 +275,11 @@ export function SummaryOptionsPanel({
           rows={2}
           placeholder="例如：重点讲清楚许可证怎么选；把提到的工具名单独列一行"
           onChange={(event) => onChange({ ...value, custom_prompt: event.target.value })}
+          disabled={disabled}
+        />
+        <PromptTemplatePicker
+          value={value.custom_prompt}
+          onChange={(next) => onChange({ ...value, custom_prompt: next })}
           disabled={disabled}
         />
       </div>

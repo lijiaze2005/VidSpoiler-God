@@ -218,3 +218,22 @@ class SyncMeta(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+
+class PromptTemplate(Base):
+    """常用提示词：用户把「补充要求」里顺手写成的小抄留一份，下次直接勾选。
+
+    只存本机，跟着这台电脑走（文案库、总结文档也都是这个路子）。名字唯一：
+    同名再存一次就是改内容，免得列表里堆一串看不出差别的重复项。
+    """
+
+    __tablename__ = "prompt_templates"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(30), unique=True)
+    content: Mapped[str] = mapped_column(Text)
+    use_count: Mapped[int] = mapped_column(Integer, default=0)
+    # 为空表示还没用过：列表按「用过的时间」倒排，常用的一直浮在上面
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)

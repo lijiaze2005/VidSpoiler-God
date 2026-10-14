@@ -470,3 +470,33 @@ class UpdateStateRead(BaseModel):
     auto_check: bool = True
     download: UpdateProgressRead | None = None
     package: UpdatePackageRead | None = None
+
+
+class PromptTemplateWrite(BaseModel):
+    """存一条常用提示词。名字撞车就是覆盖内容，所以这里没有单独的「更新」语义。
+
+    这里的长度上限故意放宽：真正的上限（名字 30 字、内容 500 字）在应用层校验，
+    好给出人话的错误提示；这一层只挡住明显畸形的请求体。
+    """
+
+    name: str = Field(max_length=200)
+    content: str = Field(max_length=4000)
+
+
+class PromptTemplatePatch(BaseModel):
+    """改名或改内容；不传的字段原样保留。"""
+
+    name: str | None = Field(default=None, max_length=200)
+    content: str | None = Field(default=None, max_length=4000)
+
+
+class PromptTemplateRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    content: str
+    use_count: int
+    last_used_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime

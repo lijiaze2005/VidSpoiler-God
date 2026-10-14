@@ -17,6 +17,7 @@ import type {
   ModelCatalog,
   Page,
   PolishedText,
+  PromptTemplate,
   RecognitionModel,
   SummaryDetail,
   SummaryDocument,
@@ -158,6 +159,24 @@ export const api = {
   /** 总结相关的接口：选项目录、Key 状态、文档列表与编辑、导出、重新生成。 */
   summaryOptions: () => request<SummaryOptionCatalog>('/api/summary-options'),
   summaryStatus: () => request<SummaryStatus>('/api/summary-status'),
+  /** 常用提示词：存一份「补充要求」小抄，下次勾选填回输入框。 */
+  promptTemplates: () => request<PromptTemplate[]>('/api/prompt-templates'),
+  savePromptTemplate: (payload: { name: string; content: string }) =>
+    request<PromptTemplate>('/api/prompt-templates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updatePromptTemplate: (id: string, payload: { name?: string; content?: string }) =>
+    request<PromptTemplate>(`/api/prompt-templates/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deletePromptTemplate: (id: string) =>
+    request<{ id: string; removed: boolean }>(`/api/prompt-templates/${id}`, {
+      method: 'DELETE',
+    }),
+  usePromptTemplate: (id: string) =>
+    request<PromptTemplate>(`/api/prompt-templates/${id}/use`, { method: 'POST' }),
   summaries: (params: { q?: string; doc_type?: string; limit?: number; cursor?: string | null } = {}) =>
     request<Page<SummaryDocument>>(`/api/summaries${queryString(params)}`),
   summary: (id: string) => request<SummaryDetail>(`/api/summaries/${id}`),

@@ -400,6 +400,18 @@ export interface SummaryStatus {
   message: string
 }
 
+/** 常用提示词：用户存下来的「补充要求」小抄，勾选即填回输入框。只存本机。 */
+export interface PromptTemplate {
+  id: string
+  name: string
+  content: string
+  use_count: number
+  /** 为空表示还没用过；列表按它倒排，常用的一直在最上面。 */
+  last_used_at: string | null
+  created_at: string
+  updated_at: string
+}
+
 export interface SummaryDocument {
   id: string
   document_id: string

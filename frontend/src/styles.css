@@ -2297,6 +2297,203 @@ select:focus {
   box-shadow: var(--focus-ring);
 }
 
+/* 常用提示词：输入框下面的一行「存为常用 / 常用提示词」，展开是勾选列表 */
+.prompt-templates {
+  margin-top: 10px;
+}
+.prompt-templates-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.prompt-templates-toggle,
+.prompt-templates-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  transition: border-color var(--ease), background-color var(--ease), color var(--ease);
+}
+.prompt-templates-toggle:hover,
+.prompt-templates-save:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.prompt-templates-toggle.open {
+  color: var(--text);
+  border-color: var(--text);
+  background: transparent;
+  font-weight: var(--weight-strong);
+}
+.prompt-templates-toggle .count {
+  min-width: 17px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  color: #fff;
+  font-size: 10px;
+  line-height: 15px;
+  text-align: center;
+}
+.prompt-templates-save {
+  border-style: dashed;
+}
+.prompt-templates-save:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.prompt-templates-naming {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.prompt-templates-naming input,
+.prompt-template-rename-input {
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+.prompt-templates-naming input {
+  flex: 1;
+}
+.prompt-templates-naming input:focus,
+.prompt-template-rename-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
+}
+.prompt-template-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 16px;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius);
+  background: var(--primary);
+  color: #fff;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+.prompt-template-confirm:disabled {
+  opacity: 0.6;
+}
+.prompt-template-list {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.prompt-template-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--border);
+}
+.prompt-template-row:first-child {
+  border-top: none;
+}
+.prompt-template-row.picked {
+  background: var(--surface-subtle);
+}
+.prompt-template-row input[type='checkbox'] {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.prompt-template-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+}
+.prompt-template-name {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.prompt-template-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prompt-template-uses {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.prompt-template-action {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.prompt-template-action:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  color: var(--text);
+}
+.prompt-template-action.danger:hover {
+  color: var(--danger, #b3261e);
+}
+.prompt-template-action:disabled {
+  opacity: 0.5;
+}
+.prompt-template-empty {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+.prompt-template-hint {
+  margin: 8px 2px 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.prompt-template-hint.error {
+  color: var(--danger, #b3261e);
+}
+
 /* ==========================================================================
    平台连接（connect 变体）
    ========================================================================== */

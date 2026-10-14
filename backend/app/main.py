@@ -11,6 +11,7 @@ from app.api.account import proxy_router as admin_proxy_router
 from app.api.account import router as account_router
 from app.api.credentials import router as credentials_router
 from app.api.models import router as models_router
+from app.api.prompt_templates import router as prompt_templates_router
 from app.api.router import router
 from app.api.sync import router as sync_router
 from app.api.updates import router as updates_router
@@ -82,6 +83,7 @@ app.include_router(credentials_router)
 app.include_router(updates_router)
 app.include_router(account_router)
 app.include_router(sync_router)
+app.include_router(prompt_templates_router)
 # 后台代理要放在挂载前端静态目录之前，否则会被 "/" 抢先匹配
 app.include_router(admin_proxy_router)
 
