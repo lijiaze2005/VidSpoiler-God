@@ -3161,15 +3161,19 @@ select:focus {
   margin-top: 4px;
 }
 /* 管理员登录入口：把链接渲染成和主按钮一致的样式 */
-.admin-open {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+/* 管理员入口：运维才用得到，压成底部一行小字，不跟用户登录抢位置 */
+.login-admin-link {
+  margin: 2px 0 0;
+  text-align: center;
+  font-size: var(--text-xs);
+}
+.login-admin-link a {
+  color: var(--text-muted);
   text-decoration: none;
-  width: 100%;
-  min-height: var(--control-lg);
-  margin-top: 4px;
+}
+.login-admin-link a:hover {
+  color: var(--primary);
+  text-decoration: underline;
 }
 .login-hint {
   color: var(--text-muted);

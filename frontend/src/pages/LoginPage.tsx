@@ -7,6 +7,7 @@ import type { AccountStatus } from '../types'
 
 // 登录 / 注册：未登录时的第一屏。
 // 账号服务端是本机应用代理过来的（/api/account/*），所以用户只认 8765 这一个地址。
+// 管理员后台是另一套东西，入口压成卡片底部的一行小链接，不跟用户登录并列。
 
 interface Props {
   account: AccountStatus
@@ -14,8 +15,6 @@ interface Props {
 }
 
 export function LoginPage({ account, onLoggedIn }: Props) {
-  // 登录门户分两端：用户登录（手机号账号）和管理员登录（后端管理后台）
-  const [portal, setPortal] = useState<'user' | 'admin'>('user')
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
@@ -28,7 +27,6 @@ export function LoginPage({ account, onLoggedIn }: Props) {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (portal !== 'user') return
     setBusy(true)
     setError('')
     try {
@@ -78,43 +76,7 @@ export function LoginPage({ account, onLoggedIn }: Props) {
           <small className="login-slogan">不想看完视频？一键剧透成稿</small>
         </div>
         {showLogin ? (
-        <form className="login-card" onSubmit={submit}>
-          <div className="login-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={portal === 'user'}
-            className={portal === 'user' ? 'active' : ''}
-            onClick={() => {
-              setPortal('user')
-              setError('')
-            }}
-          >
-            用户登录
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={portal === 'admin'}
-            className={portal === 'admin' ? 'active' : ''}
-            onClick={() => {
-              setPortal('admin')
-              setError('')
-            }}
-          >
-            管理员登录
-          </button>
-        </div>
-
-        {!account.server_reachable && (
-          <p className="batch-preflight issues" role="alert">
-            <TriangleAlert size={15} /> 连不上账号服务端（{account.server_base_url}）。
-            请先启动服务端：在 <code>server</code> 目录执行 <code>manage.py runserver</code>。
-          </p>
-        )}
-
-        {portal === 'user' ? (
-          <>
+          <form className="login-card" onSubmit={submit}>
             <div className="login-tabs" role="tablist">
               <button
                 type="button"
@@ -141,6 +103,13 @@ export function LoginPage({ account, onLoggedIn }: Props) {
                 注册
               </button>
             </div>
+
+            {!account.server_reachable && (
+              <p className="batch-preflight issues" role="alert">
+                <TriangleAlert size={15} /> 连不上账号服务端（{account.server_base_url}）。
+                请先启动服务端：在 <code>server</code> 目录执行 <code>manage.py runserver</code>。
+              </p>
+            )}
 
             {error && (
               <p className="batch-preflight issues" role="alert">
@@ -215,15 +184,14 @@ export function LoginPage({ account, onLoggedIn }: Props) {
                 先看看本机已有内容（不能提交新任务）
               </button>
             </p>
-          </>
-        ) : (
-          <div className="admin-login">
-            <a className="primary-button login-submit admin-open" href="/admin/" target="_blank" rel="noreferrer">
-              打开管理后台
-            </a>
-          </div>
-        )}
-      </form>
+
+            {/* 管理员走的是另一套后台，这里只留一个小入口 */}
+            <p className="login-admin-link">
+              <a href="/admin/" target="_blank" rel="noreferrer">
+                管理员登录
+              </a>
+            </p>
+          </form>
         ) : (
           <button type="button" className="login-trigger" onClick={() => setShowLogin(true)}>
             登录
