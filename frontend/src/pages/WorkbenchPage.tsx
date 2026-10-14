@@ -453,6 +453,9 @@ export function WorkbenchPage() {
               )
             })}
           </div>
+          <p className="setup-banner-note">
+            选择你相应的视频平台、适合你自己视频类型的模型就行。
+          </p>
         </div>
       )}
 

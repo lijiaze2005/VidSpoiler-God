@@ -4856,6 +4856,8 @@ span.task-exec-cover img {
   display: flex;
   align-items: center;
   gap: 22px;
+  /* 末尾那句「怎么选」自己占一行，撑不住就换到下面去 */
+  flex-wrap: wrap;
   padding: 14px 18px;
   margin-bottom: 18px;
   border-radius: var(--radius-card);
@@ -4938,6 +4940,14 @@ span.task-exec-cover img {
 }
 .setup-item-link:hover {
   text-decoration: underline;
+}
+.setup-banner-note {
+  flex: 1 1 100%;
+  margin: 0;
+  padding-top: 11px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text-secondary);
 }
 @media (max-width: 960px) {
   .setup-banner {
