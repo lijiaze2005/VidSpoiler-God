@@ -104,8 +104,8 @@ export function ModelManager() {
   }
 
   async function remove(model: RecognitionModel) {
-    if (!window.confirm(`删除 ${model.name}？删除后需要重新下载才能继续使用。`)) return
-    await run(model.id, () => api.deleteModel(model.id), `${model.name} 已删除`)
+    if (!window.confirm(`删除「${model.name}」？删除后需要重新下载才能继续使用。`)) return
+    await run(model.id, () => api.deleteModel(model.id), `「${model.name}」已删除`)
   }
 
   return (

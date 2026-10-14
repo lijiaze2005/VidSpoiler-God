@@ -244,7 +244,7 @@ def test_accurate_mode_uses_faster_whisper_engine(monkeypatch, tmp_path) -> None
         assert job.status == "completed"
         assert job.stage == "done"
         assert job.transcript_source == "asr"
-        assert job.model_name == "faster-whisper small（推荐）"
+        assert job.model_name == "模型 2"
         document = session.get(Document, job.document_id)
         assert document is not None
         assert [item.text for item in document.segments] == ["精准片段一", "精准片段二"]

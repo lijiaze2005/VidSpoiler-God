@@ -33,7 +33,6 @@ from app.domain import (
     ModelStatus,
 )
 from app.infrastructure.model_catalog import (
-    ENGINE_PACKAGE_LABELS,
     ENGINE_PACKAGES,
     list_specs,
     preferred_spec,
@@ -251,8 +250,7 @@ def ensure_engine_ready(engine: ModelEngine | str, mode_label: str) -> tuple[Mod
     resolved = resolve_engine(value)
 
     if not package_available(value):
-        label = ENGINE_PACKAGE_LABELS.get(value, value)
-        raise EngineUnavailableError(f"缺少 {label} 组件，请先安装后再使用{mode_label}")
+        raise EngineUnavailableError(f"缺少识别运行组件，请先安装后再使用{mode_label}")
 
     if resolved is None:
         names = "、".join(item.name for item in specs_for_engine(value))
@@ -266,8 +264,7 @@ def ensure_model_ready(model_id: str, mode_label: str) -> tuple[ModelSpec, Path]
     spec = require_spec(model_id)
     engine = spec.engine.value
     if not package_available(engine):
-        label = ENGINE_PACKAGE_LABELS.get(engine, engine)
-        raise EngineUnavailableError(f"缺少 {label} 组件，请先安装后再使用{mode_label}")
+        raise EngineUnavailableError(f"缺少识别运行组件，请先安装后再使用{mode_label}")
     directory = resolve_directory(spec)
     if directory is None:
         raise EngineUnavailableError(f"{mode_label}需要先安装识别模型（{spec.name}）")

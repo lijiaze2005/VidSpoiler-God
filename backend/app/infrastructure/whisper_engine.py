@@ -69,7 +69,7 @@ def get_model(model_dir: Path):  # type: ignore[no-untyped-def]
     """加载并缓存模型；只在 CPU 上推理，不需要任何 CUDA 组件。"""
 
     if not engine_installed():
-        raise WhisperUnavailableError("缺少 faster-whisper 组件，请先安装后再使用精准时间轴")
+        raise WhisperUnavailableError("缺少识别运行组件，请先安装后再使用精准时间轴")
 
     precision = compute_type()
     key = (str(model_dir), precision)

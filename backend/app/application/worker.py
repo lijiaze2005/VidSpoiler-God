@@ -342,8 +342,7 @@ class LocalWorker:
         if job.transcript_source == "subtitle":
             job.message = "平台字幕提取完成，总结文档已生成"
         elif job.model_name:
-            # 模型名都以中文括号结尾，后面直接接中文，不留空格更整齐
-            job.message = f"已用 {job.model_name}识别完成，总结文档已生成"
+            job.message = f"已用「{job.model_name}」识别完成，总结文档已生成"
         else:
             job.message = "文案与总结文档已生成"
         session.commit()
@@ -669,7 +668,7 @@ class LocalWorker:
             job,
             stage=JobStage.TRANSCRIBING,
             progress=55,
-            message=f"正在使用 {spec.name} 生成精准时间轴",
+            message=f"正在用「{spec.name}」生成精准时间轴",
         )
 
         def progress(processed_ms: int, total_ms: int) -> None:

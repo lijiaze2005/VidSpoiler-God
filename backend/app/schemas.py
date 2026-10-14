@@ -6,6 +6,7 @@ from typing import Generic, Literal, TypeVar
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.domain.summary_options import SummaryOptions, parse_summary_options
+from app.infrastructure.model_catalog import public_model_name
 
 T = TypeVar("T")
 
@@ -96,6 +97,19 @@ class JobRead(BaseModel):
     remaining_seconds: float | None = None
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="after")
+    def _hide_model_name(self) -> JobRead:
+        """任务里也只露模型的序号。
+
+        老任务库里存的是「SenseVoice Small（极速文本）」这类快照名，这里按模型编号
+        换成序号；编号也对不上（模型下架过）就统一说「识别模型」。
+        """
+
+        self.model_name = public_model_name(
+            self.model_id or self.requested_model_id, self.model_name
+        )
+        return self
 
 
 class JobBatchPreflightRequest(BaseModel):

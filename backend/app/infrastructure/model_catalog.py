@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import re
+
 from app.domain import ModelEngine, ModelFile, ModelSpec, ModelTier
 
 # 只保留国内可直连的镜像源，不访问 huggingface.co 官方源。
@@ -85,10 +87,12 @@ WHISPER_MODEL_BYTES: dict[str, int] = {
     "medium": 1_527_906_378,
 }
 
+# 对外的名字只有序号：用户要判断的是「快不快、准不准、多大」，不是它叫什么。
 WHISPER_LABELS: dict[str, tuple[str, str]] = {
-    "small": ("faster-whisper small（推荐）", "中文准确度与速度的折中，约 483 MB，适合大多数视频。"),
-    "medium": ("faster-whisper medium（高精度）", "中文准确度更高，约 1.5 GB，CPU 转写明显变慢。"),
+    "small": ("模型 2", "精准时间轴：中文准确度与速度的折中，适合大多数视频，拿来校对字幕也够用。"),
+    "medium": ("模型 3", "精准时间轴高精度版：准确度更高，适合口音重、术语多或需要逐句核对的视频。"),
 }
+WHISPER_NOTE = "输出句段级时间戳，可直接用于 SRT 字幕校对。"
 
 
 def _whisper_files(size: str) -> tuple[ModelFile, ...]:
@@ -104,16 +108,18 @@ def _whisper_files(size: str) -> tuple[ModelFile, ...]:
 
 def _build_catalog() -> dict[str, ModelSpec]:
     catalog: dict[str, ModelSpec] = {
+        # id 保持技术名不动：它是安装目录名与接口主键，改了会让老库里的模型路径失配。
+        # 界面上只出现 name（序号）与 description/note/languages（特点）。
         "sensevoice-small": ModelSpec(
             id="sensevoice-small",
-            name="SenseVoice Small（极速文本）",
+            name="模型 1",
             engine=ModelEngine.SENSEVOICE,
             tier=ModelTier.FAST,
-            description="阿里 SenseVoice 量化模型，速度极快，用于「极速文本」模式的本地识别。",
+            description="极速文本：识别速度最快，适合先把长视频快速过成文字。",
             files=_sense_voice_files(),
             languages="中文 / 英文 / 日文 / 韩文 / 粤语",
             recommended=True,
-            note="时间轴为 30 秒粒度，适合先拿到通顺文案再人工校对。",
+            note="时间轴是 30 秒粒度，只能定位到大概位置；要精确到每一句，选模型 2 或模型 3。",
             requires_package="sherpa-onnx",
         )
     }
@@ -127,15 +133,15 @@ def _build_catalog() -> dict[str, ModelSpec]:
             files=_whisper_files(size),
             languages="多语言，中文效果优先",
             recommended=size == "small",
-            note="输出句段级时间轴，可直接用于 SRT 字幕校对。",
+            note=WHISPER_NOTE,
             requires_package="faster-whisper",
         )
     catalog["punct-ct-transformer-zh-en"] = ModelSpec(
         id="punct-ct-transformer-zh-en",
-        name="中文标点恢复（智能分句）",
+        name="模型 4",
         engine=ModelEngine.PUNCTUATION,
         tier=ModelTier.UTILITY,
-        description="CT-Transformer 中文标点模型，给没有标点的平台字幕补标点，智能分句据此整理出自然段。",
+        description="标点整理：给没有标点的平台字幕补上标点，「智能分句」靠它整理出自然段。",
         files=_punctuation_files(),
         languages="中文 / 英文",
         recommended=True,
@@ -147,12 +153,6 @@ def _build_catalog() -> dict[str, ModelSpec]:
 
 CATALOG: dict[str, ModelSpec] = _build_catalog()
 
-ENGINE_LABELS: dict[str, str] = {
-    ModelEngine.SENSEVOICE.value: "SenseVoice",
-    ModelEngine.FASTER_WHISPER.value: "faster-whisper",
-    ModelEngine.PUNCTUATION.value: "标点恢复",
-}
-
 # 引擎对应的 Python 导入模块名（用于检测运行时依赖是否已安装）。
 ENGINE_PACKAGES: dict[str, str] = {
     ModelEngine.SENSEVOICE.value: "sherpa_onnx",
@@ -160,20 +160,30 @@ ENGINE_PACKAGES: dict[str, str] = {
     ModelEngine.PUNCTUATION.value: "sherpa_onnx",
 }
 
-# 面向用户的依赖名称，用在错误提示里。
-ENGINE_PACKAGE_LABELS: dict[str, str] = {
-    ModelEngine.SENSEVOICE.value: "sherpa-onnx",
-    ModelEngine.FASTER_WHISPER.value: "faster-whisper",
-    ModelEngine.PUNCTUATION.value: "sherpa-onnx",
-}
-
-
 def list_specs() -> list[ModelSpec]:
     return list(CATALOG.values())
 
 
 def get_spec(model_id: str) -> ModelSpec | None:
     return CATALOG.get(model_id)
+
+
+def public_model_name(model_id: str | None, fallback: str | None = None) -> str | None:
+    """可以给用户看的模型称呼。
+
+    优先按模型编号换序号；编号对不上（比如老任务存的是旧模型名、或模型已下架）时，
+    只在原值本身就是序号的情况下原样保留，否则统一说「识别模型」。
+    """
+
+    spec = get_spec(model_id) if model_id else None
+    if spec is not None:
+        return spec.name
+    if not fallback:
+        return None
+    return fallback if _PUBLIC_NAME.match(fallback) else "识别模型"
+
+
+_PUBLIC_NAME = re.compile(r"^模型 \d+$")
 
 
 def require_spec(model_id: str) -> ModelSpec:

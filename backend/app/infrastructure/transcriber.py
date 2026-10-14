@@ -96,10 +96,10 @@ def get_recognizer(threads: int):  # type: ignore[no-untyped-def]
             return _recognizer
         model_dir = find_model_dir()
         if not model_dir:
-            raise ModelNotFoundError("未找到 SenseVoice 模型，请先在平台连接页面安装模型")
+            raise ModelNotFoundError("未找到极速文本模型，请先到「模型管理」安装模型 1")
         files = _model_files(model_dir)
         if files is None:
-            raise ModelNotFoundError("SenseVoice 模型文件不完整，请重新下载")
+            raise ModelNotFoundError("模型 1 的文件不完整，请到「模型管理」重新下载")
         model_path, tokens_path = files
 
         import sherpa_onnx

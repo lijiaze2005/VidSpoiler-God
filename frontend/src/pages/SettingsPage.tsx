@@ -366,7 +366,8 @@ export function SettingsPage() {
             <div className="setting-control">
               <select id="default-model" value={settings.default_model} disabled={modelsLoading || Boolean(modelsError)} aria-describedby={modelsError ? 'default-model-error' : undefined} onChange={(event) => setSettings({ ...settings, default_model: event.target.value })}>
                 {modelsLoading && <option value={settings.default_model}>正在读取模型…</option>}
-                {!modelsLoading && modelsError && <option value={settings.default_model}>{settings.default_model ? shortModelName(settings.default_model) : '暂不可用'}</option>}
+                {/* 读不到模型清单时只显示中性说法：settings.default_model 是模型编号，不能直接给人看 */}
+                {!modelsLoading && modelsError && <option value={settings.default_model}>暂不可用</option>}
                 {!modelsLoading && !modelsError && models.map((model) => <option key={model.id} value={model.id} disabled={model.state !== 'ready'}>{shortModelName(model.name)}{model.state === 'ready' ? '' : '（未安装）'}</option>)}
               </select>
               {modelsError && <span className="field-error" id="default-model-error" role="alert">{modelsError}<button className="text-button" type="button" onClick={() => { setModelsLoading(true); setModelsError(''); setModelsReloadKey((value) => value + 1) }}>重试</button></span>}

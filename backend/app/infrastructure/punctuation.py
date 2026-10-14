@@ -59,7 +59,7 @@ def _load(directory: Path):
             import sherpa_onnx
         except ImportError as exc:  # pragma: no cover - 依赖缺失时才触发
             raise EngineUnavailableError(
-                "缺少 sherpa-onnx 组件，请先安装后再使用智能分句"
+                "缺少识别运行组件，请先安装后再使用智能分句"
             ) from exc
 
         config = sherpa_onnx.OfflinePunctuationConfig(
