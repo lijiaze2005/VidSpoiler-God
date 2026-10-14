@@ -37,6 +37,7 @@ from app.application.services import (
     JobBatchIdempotencyConflict,
     JobBatchValidationError,
     JobRetryError,
+    SummaryDigest,
     apply_body_text,
     auto_format_segments,
     cancel_job_batch,
@@ -50,6 +51,7 @@ from app.application.services import (
     get_document,
     get_job_batch,
     list_document_authors,
+    list_document_summaries,
     list_document_titles,
     list_documents,
     list_job_batches,
@@ -61,6 +63,7 @@ from app.application.services import (
     replace_segments,
     restore_line_segments,
     resume_job_batch,
+    summary_digests,
     retry_failed_job_batch,
     retry_job,
     serialize_job_batch,
@@ -83,6 +86,8 @@ from app.schemas import (
     BodyWrite,
     DocumentDetail,
     DocumentRead,
+    DocumentSummaryDigest,
+    DocumentSummaryVersion,
     DocumentTitleRead,
     DocumentUpdate,
     JobBatchCreate,
@@ -418,6 +423,7 @@ def documents(
     platform: Annotated[str | None, Query(max_length=32)] = None,
     uploader: Annotated[str | None, Query(max_length=200)] = None,
     sort: Annotated[str, Query(max_length=16)] = DEFAULT_DOCUMENT_SORT,
+    only_with_summary: Annotated[bool, Query()] = False,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = 20,
     cursor: Annotated[str | None, Query(max_length=256)] = None,
 ) -> Page[DocumentRead]:
@@ -430,12 +436,17 @@ def documents(
             platform=platform,
             uploader=uploader,
             sort=sort,
+            only_with_summary=only_with_summary,
             limit=limit,
             cursor=cursor,
         )
     except InvalidCursor as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return Page(items=items, next_cursor=next_cursor)
+    digests = summary_digests(session, [item.id for item in items])
+    return Page(
+        items=[_document_read(item, digests.get(item.id)) for item in items],
+        next_cursor=next_cursor,
+    )
 
 
 @router.get("/documents/authors", response_model=AuthorPage)
@@ -474,6 +485,7 @@ def export_documents(
     platform: Annotated[str | None, Query(max_length=32)] = None,
     uploader: Annotated[str | None, Query(max_length=200)] = None,
     sort: Annotated[str, Query(max_length=16)] = DEFAULT_DOCUMENT_SORT,
+    only_with_summary: Annotated[bool, Query()] = False,
     file_format: Annotated[str, Query(alias="format")] = "txt",
 ) -> Response:
     """把文案打成一个 zip：每篇一个文件，内容与单篇导出同源。
@@ -494,6 +506,7 @@ def export_documents(
             uploader=uploader,
             sort=sort,
             file_format=file_format,
+            only_with_summary=only_with_summary,
         )
     except (DocumentExportError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -505,15 +518,43 @@ def export_documents(
     )
 
 
+def _document_read(document: Document, digest: SummaryDigest | None) -> DocumentRead:
+    """文案行：附上「最新那份总结稿」的信息，栏目里的两个入口都靠它。"""
+
+    payload = DocumentRead.model_validate(document)
+    if digest is not None:
+        payload.summary = DocumentSummaryDigest(
+            id=digest.id, title=digest.title, count=digest.count
+        )
+    return payload
+
+
 def _document_detail(session: Session, document: Document) -> DocumentDetail:
     """文档详情：附带来源作品元信息与「原始音轨是否还在本机」。
 
     前端据此决定要不要渲染播放器；正文形态由 paragraph_body 决定。
     """
 
+    digest = summary_digests(session, [document.id]).get(document.id)
     payload = DocumentDetail.model_validate(document)
+    if digest is not None:
+        payload.summary = DocumentSummaryDigest(
+            id=digest.id, title=digest.title, count=digest.count
+        )
     payload.media_available = find_document_media(session, document.id) is not None
     return payload
+
+
+@router.get("/documents/{document_id}/summaries", response_model=list[DocumentSummaryVersion])
+def document_summaries(
+    document_id: str,
+    session: SessionDep,
+) -> list[SummaryDocument]:
+    """同一条文案的全部成稿，新的在前；重新生成会产出多份，编辑页据此切换。"""
+
+    if get_document(session, document_id) is None:
+        raise HTTPException(status_code=404, detail="文案不存在")
+    return list_document_summaries(session, document_id)
 
 
 @router.get("/documents/{document_id}", response_model=DocumentDetail)

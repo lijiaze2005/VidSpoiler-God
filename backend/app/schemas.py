@@ -235,6 +235,24 @@ class SegmentRead(SegmentWrite):
     raw_text: str
 
 
+class DocumentSummaryDigest(BaseModel):
+    """一条文案的最新成稿总结 + 一共几份。"""
+
+    id: str
+    title: str
+    count: int
+
+
+class DocumentSummaryVersion(BaseModel):
+    """同一条文案的某一份成稿；重新生成会产出多份，供编辑页切换。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    title: str
+    created_at: datetime
+
+
 class DocumentRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -254,6 +272,9 @@ class DocumentRead(BaseModel):
     # 来源作品的元信息：作者与封面（封面由 /api/documents/{id}/cover 提供）
     uploader: str | None = None
     has_cover: bool = False
+    # 「总结文档」栏目：行里两个入口（看总结稿 / 看文案）都靠它。
+    # 这条文案还没出稿时为空——那种文案不列在栏目的列表接口里。
+    summary: DocumentSummaryDigest | None = None
     created_at: datetime
     updated_at: datetime
 

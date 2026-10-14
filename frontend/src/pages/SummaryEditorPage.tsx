@@ -37,7 +37,7 @@ import {
   describeSummaryOptions,
   useSummaryCatalog,
 } from '../lib/summaryCatalog'
-import type { SummaryDetail, SummaryOptions } from '../types'
+import type { DocumentSummaryVersion, SummaryDetail, SummaryOptions } from '../types'
 
 // 总结稿编辑页：TipTap 富文本，工具栏向 Word 靠拢（字体、字号、颜色、对齐、表格）。
 // 正文以 HTML 为准保存，导出 Word / PDF 都走同一份内容。
@@ -73,6 +73,11 @@ function ToolbarButton({
   )
 }
 
+/** 版本下拉里的时间：同一天之内也能分出先后 */
+const versionTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+})
+
 export function SummaryEditorPage() {
   const { id = '' } = useParams()
   const navigate = useNavigate()
@@ -86,6 +91,8 @@ export function SummaryEditorPage() {
   const [error, setError] = useState('')
   const [regenOptions, setRegenOptions] = useState<SummaryOptions | null>(null)
   const [regenerating, setRegenerating] = useState(false)
+  // 同一条文案的全部成稿：多于一份时标题旁边给一个版本下拉
+  const [versions, setVersions] = useState<DocumentSummaryVersion[]>([])
   // 导出前先看预览：用编辑器里的当前内容，未保存的改动也会带进去
   const [exportOpen, setExportOpen] = useState(false)
 
@@ -126,6 +133,13 @@ export function SummaryEditorPage() {
         setTitle(value.title)
         setRegenOptions(value.options)
         setLoading(false)
+        // 这条文案的其它稿子：拿不到也不影响正文
+        api
+          .documentSummaries(value.document_id)
+          .then((items) => {
+            if (!cancelled) setVersions(items)
+          })
+          .catch(() => undefined)
       })
       .catch((reason: unknown) => {
         if (cancelled) return
@@ -172,6 +186,13 @@ export function SummaryEditorPage() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [save])
+
+  /** 切到这条文案的其它稿子；有没保存的改动先问一句，别默默丢掉。 */
+  function switchVersion(nextId: string) {
+    if (!summary || nextId === summary.id) return
+    if (dirty && !window.confirm('切换版本会丢掉还没保存的改动，继续？')) return
+    navigate(`/summaries/${nextId}`)
+  }
 
   const saveTitle = async () => {
     if (!summary || title.trim() === summary.title) return
@@ -235,6 +256,19 @@ export function SummaryEditorPage() {
             onBlur={() => void saveTitle()}
             aria-label="总结文档标题"
           />
+          {/* 重新生成会在同一条文案下多留一份稿子：这里给出切换入口 */}
+          {versions.length > 1 && (
+            <label className="summary-version-switch">
+              <span className="sr-only">切换总结稿版本</span>
+              <select value={summary.id} onChange={(event) => switchVersion(event.target.value)}>
+                {versions.map((item, index) => (
+                  <option key={item.id} value={item.id}>
+                    {index === 0 ? '最新稿' : '早先的稿'} · {versionTimeFormatter.format(new Date(item.created_at))}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <span className="page-sub">
             来源：{summary.document_title} · {describeSummaryOptions(summary.options, catalog)}
           </span>

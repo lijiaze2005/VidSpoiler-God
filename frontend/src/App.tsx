@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
-import { HashRouter, Route, Routes } from 'react-router-dom'
+import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { api } from './lib/api'
 import { isOfflineMode } from './lib/account'
@@ -7,11 +7,10 @@ import { AppShell } from './components/AppShell'
 import { ConnectorsPage } from './pages/ConnectorsPage'
 import { EditorPage } from './pages/EditorPage'
 import { JobsPage } from './pages/JobsPage'
-import { LibraryPage } from './pages/LibraryPage'
 import { LoginPage } from './pages/LoginPage'
 import { ModelsPage } from './pages/ModelsPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { SummariesPage } from './pages/SummariesPage'
+import { SummaryLibraryPage } from './pages/SummaryLibraryPage'
 import { WorkbenchPage } from './pages/WorkbenchPage'
 import type { AccountStatus } from './types'
 
@@ -54,8 +53,9 @@ export default function App() {
       <Routes>
         <Route element={<AppShell />}>
           <Route index element={<WorkbenchPage />} />
-          <Route path="summaries" element={<SummariesPage />} />
-          <Route path="library" element={<LibraryPage />} />
+          <Route path="summaries" element={<SummaryLibraryPage />} />
+          {/* 文案库并进总结文档了：老链接与书签照旧能用 */}
+          <Route path="library" element={<Navigate to="/summaries" replace />} />
           <Route path="jobs" element={<JobsPage />} />
           <Route path="models" element={<ModelsPage />} />
           <Route path="connectors" element={<ConnectorsPage />} />

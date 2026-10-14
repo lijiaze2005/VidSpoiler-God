@@ -86,13 +86,27 @@ export interface JobBatchDetail extends JobBatch {
   jobs: Job[]
 }
 
+/** 「总结文档」栏目里一行要用的一点总结稿信息：最新那份成稿 + 一共几份。 */
+export interface DocumentSummaryDigest {
+  id: string
+  title: string
+  count: number
+}
+
+/** 同一条文案的某一份成稿；重新生成会产出多份，编辑页据此切换版本。 */
+export interface DocumentSummaryVersion {
+  id: string
+  title: string
+  created_at: string
+}
+
 export interface DocumentSummary {
   id: string
   title: string
   platform: string
   source_type: string
   source_value: string
-  /** 单条提取还是批量提取来的；文案库用它标注来源。 */
+  /** 单条提取还是批量提取来的；列表用它标注来源。 */
   source_kind: 'single' | 'batch'
   /** processing = 提取中，draft = 提取完成；历史数据里可能残留已废弃的 reviewed / exported。 */
   status: 'processing' | 'draft'
@@ -102,6 +116,8 @@ export interface DocumentSummary {
   uploader: string | null
   /** 是否存了封面图，图片由 /api/documents/{id}/cover 提供。 */
   has_cover: boolean
+  /** 最新那份成稿总结；为空表示这条还没出稿（那种文案不列在这个栏目里）。 */
+  summary: DocumentSummaryDigest | null
   created_at: string
   updated_at: string
 }

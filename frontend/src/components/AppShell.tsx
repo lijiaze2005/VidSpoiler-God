@@ -2,7 +2,6 @@ import {
   Cable,
   Cpu,
   FileText,
-  Library,
   ListTodo,
   Plus,
   Settings,
@@ -17,7 +16,6 @@ import type { AccountStatus, UpdateState } from '../types'
 const navigation = [
   { to: '/', label: '新建项目', icon: Plus },
   { to: '/summaries', label: '总结文档', icon: FileText },
-  { to: '/library', label: '文案库', icon: Library },
   { to: '/jobs', label: '任务队列', icon: ListTodo },
   { to: '/models', label: '模型管理', icon: Cpu },
   { to: '/connectors', label: '平台连接', icon: Cable },

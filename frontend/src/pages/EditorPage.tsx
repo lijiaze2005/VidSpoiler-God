@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, Copy, Film, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
+import { ArrowLeft, Check, Copy, FileText, Film, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 
@@ -44,9 +44,9 @@ export function EditorPage() {
   const { id = '' } = useParams()
   const location = useLocation()
   const nav = (location.state ?? null) as EditorNavState | null
-  // 返回按钮回到进入编辑页的那一页；直接打开链接时没有来源，退回文案库
-  const backTo = nav?.from ?? '/library'
-  const backLabel = nav?.label ?? '文案库'
+  // 返回按钮回到进入编辑页的那一页；直接打开链接时没有来源，退回总结文档
+  const backTo = nav?.from ?? '/summaries'
+  const backLabel = nav?.label ?? '总结文档'
   const [document, setDocument] = useState<DocumentDetail | null>(null)
   const [loadError, setLoadError] = useState('')
   // 加载失败后点「重试」递增，重新拉取文档
@@ -385,6 +385,16 @@ export function EditorPage() {
         <Link className="icon-button" to={backTo} aria-label={`返回${backLabel}`} title={`返回${backLabel}`} onClick={confirmLeave}><ArrowLeft size={19} /></Link>
         <div className="editor-title-group"><input aria-label="文案标题" title={document.title} value={document.title} onChange={(event) => { setDocument({ ...document, title: event.target.value }); setSaved(false) }} /><PlatformBadge platform={document.platform} /></div>
         <div className="editor-actions">
+          {/* 两个出口并列：正文这边也能直接跳到总结稿，不用先退回列表 */}
+          {document.summary && (
+            <Link
+              className="secondary-button"
+              to={`/summaries/${document.summary.id}`}
+              title="看这条视频的总结稿"
+            >
+              <FileText size={16} /> 看总结稿
+            </Link>
+          )}
           <button className="secondary-button" type="button" onClick={() => void copyPlainText()}><Copy size={16} /> 复制全文</button>
         </div>
       </header>

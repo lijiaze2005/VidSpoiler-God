@@ -2,7 +2,6 @@ import { Download, Film, FileText, Search, Trash2, Users, X } from 'lucide-react
 import { useDeferredValue, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import { DocumentPreviewModal } from '../components/DocumentPreviewModal'
 import { EmptyState } from '../components/EmptyState'
 import { LoadingState } from '../components/LoadingState'
 import { LoadMore } from '../components/LoadMore'
@@ -11,6 +10,11 @@ import { api } from '../lib/api'
 import { platformLabels } from '../lib/labels'
 import { useModalDismiss } from '../lib/useModalDismiss'
 import type { AuthorSummary, DocumentSummary } from '../types'
+
+// 「总结文档」栏目：一行 = 一个视频，两个入口并列——看总结稿 / 看原始文案。
+// 工具栏沿用文案库那套（搜索、全部平台、排序、按作者浏览、批量导出）。
+// 只有已经出稿的文案才列在这里：稿子没生成的（含生成中、失败）进不来，
+// 它们在「任务队列」里还能看到与重试。
 
 function dateLabel(value: string) {
   return new Intl.DateTimeFormat('zh-CN', {
@@ -31,7 +35,7 @@ const AUTHOR_PAGE_SIZE = 100
  */
 const platformOptions = Object.entries(platformLabels).filter(([value]) => value !== 'unknown')
 
-export function LibraryPage() {
+export function SummaryLibraryPage() {
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
   const [platformFilter, setPlatformFilter] = useState('all')
@@ -45,9 +49,7 @@ export function LibraryPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
-  // 点行先弹窗预览，要改内容再进编辑页
-  const [previewId, setPreviewId] = useState('')
-  // 正在删除的文案：按钮禁用，避免重复点击
+  // 正在删除的记录：按钮禁用，避免重复点击
   const [removingId, setRemovingId] = useState('')
   // 勾选导出：勾了才按勾选取；一篇都没勾时还是「导出当前筛选的全部」
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -68,6 +70,8 @@ export function LibraryPage() {
     platform: platformFilter === 'all' ? undefined : platformFilter,
     uploader: uploader || undefined,
     sort,
+    // 只列已经出稿的：没总结稿的文案不属于这个栏目
+    only_with_summary: true,
   }
   const filterParams = { ...filters, limit: PAGE_SIZE }
 
@@ -84,7 +88,7 @@ export function LibraryPage() {
         setSelected(new Set())
       })
       .catch((reason: Error) => {
-        if (active) setError(reason.message || '读取文案失败')
+        if (active) setError(reason.message || '读取总结文档失败')
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -117,7 +121,7 @@ export function LibraryPage() {
   // Esc / 点遮罩 / 点关闭 都收起作者弹窗，并锁住背景滚动
   useModalDismiss(authorPanel, () => setAuthorPanel(false))
 
-  /** 选中一位作者：收起面板，列表只留他的文案。 */
+  /** 选中一位作者：收起面板，列表只留他的记录。 */
   function pickAuthor(name: string) {
     setUploader(name)
     setAuthorPanel(false)
@@ -137,7 +141,7 @@ export function LibraryPage() {
 
   /**
    * 批量导出：勾了就只导勾选的，一篇没勾就导当前筛选的全部。
-   * 交给浏览器直接下载（与预览弹窗里的单篇导出同一套做法）。
+   * 交给浏览器直接下载（和总结稿的单篇导出同一套做法）。
    */
   function exportBundle() {
     const anchor = window.document.createElement('a')
@@ -167,13 +171,13 @@ export function LibraryPage() {
     }
   }
 
-  async function remove(id: string) {
-    if (!window.confirm('删除这条文案？分段、封面和关联的任务记录会一并删除，无法恢复。')) return
-    setRemovingId(id)
+  async function remove(document: DocumentSummary) {
+    if (!window.confirm(`删除《${document.title}》？它的文案和总结稿会一起删掉，无法恢复。`)) return
+    setRemovingId(document.id)
     setError('')
     try {
-      await api.deleteDocument(id)
-      setDocuments((current) => current.filter((item) => item.id !== id))
+      await api.deleteDocument(document.id)
+      setDocuments((current) => current.filter((item) => item.id !== document.id))
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '删除失败，请稍后再试')
     } finally {
@@ -184,12 +188,15 @@ export function LibraryPage() {
   return (
     <div className="page">
       <header className="page-header">
-        <div><h1>文案库</h1><p>提取过的文案都会保存在这里。</p></div>
+        <div>
+          <h1>总结文档</h1>
+          <p>每条视频一条记录：点标题看总结稿，也可以直接看原始文案。</p>
+        </div>
       </header>
       <div className="toolbar">
         <label className="search-box">
           <Search size={17} />
-          <span className="sr-only">搜索文案标题、正文、作者或作品介绍</span>
+          <span className="sr-only">搜索标题、正文、作者或作品介绍</span>
           <input value={query} onChange={(event) => { setQuery(event.target.value); setLoading(true); setError('') }} placeholder="搜索标题、正文或作者" />
         </label>
         <div className="toolbar-filters">
@@ -236,8 +243,8 @@ export function LibraryPage() {
             disabled={documents.length === 0}
             title={
               selected.size > 0
-                ? `只导出勾选的 ${selected.size} 篇；清空勾选可改为导出当前筛选的全部`
-                : '把当前筛选结果全部导出成一个压缩包，每篇一个 txt 文件'
+                ? `只导出勾选的 ${selected.size} 篇文案；清空勾选可改为导出当前筛选的全部`
+                : '把当前筛选结果全部导出成一个压缩包，每篇一个 txt 文件（导出的是原始文案）'
             }
             onClick={exportBundle}
           >
@@ -249,22 +256,22 @@ export function LibraryPage() {
       {error && <p className="form-message error" role="alert">{error}</p>}
       <section className="panel library-panel">
         {loading ? (
-          <LoadingState label="正在读取文案…" rows={5} />
+          <LoadingState label="正在读取总结文档…" rows={5} />
         ) : documents.length === 0 ? (
           <EmptyState
             icon={FileText}
-            title={query ? '没有找到相关文案' : uploader ? '这位作者下还没有文案' : platformFilter !== 'all' ? '这个平台下还没有文案' : '文案库还是空的'}
-            description={query ? '换个关键词再试一次。' : uploader ? '换个作者，或点上面的「作者」标签清掉筛选。' : platformFilter !== 'all' ? '换个平台，或把筛选切回「全部平台」。' : '从工作台提交一个链接或导入本地文件，提取完成后会自动归档。'}
+            title={query ? '没有找到相关文档' : uploader ? '这位作者下还没有文档' : platformFilter !== 'all' ? '这个平台下还没有文档' : '还没有总结文档'}
+            description={query ? '换个关键词再试一次。' : uploader ? '换个作者，或点上面的「作者」标签清掉筛选。' : platformFilter !== 'all' ? '换个平台，或把筛选切回「全部平台」。' : '到工作台提交一条视频链接或本地文件，提取完成会自动生成总结稿，然后出现在这里。'}
             action={!query && !uploader && platformFilter === 'all' ? <Link className="primary-button inline" to="/">开始提取</Link> : undefined}
           />
         ) : <>
-          <div className="library-table" role="table" aria-label="文案列表">
+          <div className="library-table" role="table" aria-label="总结文档列表">
             <div className="library-head" role="row">
               <span className="pick-cell">
                 <input
                   type="checkbox"
-                  aria-label={`全选当前已加载的 ${documents.length} 篇`}
-                  title={`全选已加载的 ${documents.length} 篇；想导出当前筛选的全部，清空勾选即可`}
+                  aria-label={`全选当前已加载的 ${documents.length} 条`}
+                  title={`全选已加载的 ${documents.length} 条；想导出当前筛选的全部，清空勾选即可`}
                   checked={documents.length > 0 && selected.size === documents.length}
                   // 半选不是 HTML 属性，只能设到 DOM 上
                   ref={(element) => {
@@ -275,85 +282,102 @@ export function LibraryPage() {
               </span>
               <span>标题</span><span>来源</span><span>平台</span><span>作者</span><span>字数</span><span>最近更新</span><span className="sr-only">操作</span>
             </div>
-            {documents.map((document) => (
-              <Link
-                className={selected.has(document.id) ? 'library-row selected' : 'library-row'}
-                to={`/documents/${document.id}`}
-                state={{ from: '/library', label: '文案库' }}
-                key={document.id}
-                role="row"
-                onClick={(event) => { event.preventDefault(); setPreviewId(document.id) }}
-              >
-                {/* 整行是链接，勾选框要把点击拦住，否则点勾选会顺带打开预览 */}
-                <span className="pick-cell">
-                  <input
-                    type="checkbox"
-                    aria-label={`选择《${document.title}》`}
-                    checked={selected.has(document.id)}
-                    onClick={(event) => event.stopPropagation()}
-                    onChange={(event) => toggleSelected(document.id, event.target.checked)}
-                  />
-                </span>
-                <span className="title-cell">
-                  {/* 封面缩略图；没有封面或加载失败时露出底下的图标占位 */}
-                  <span className="cover-thumb">
-                    <Film size={15} />
-                    {document.has_cover && (
-                      <img
-                        src={api.coverUrl(document.id)}
-                        alt=""
-                        loading="lazy"
-                        onError={(event) => { event.currentTarget.style.display = 'none' }}
-                      />
-                    )}
+            {documents.map((document) => {
+              const summary = document.summary
+              return (
+                <div className={selected.has(document.id) ? 'library-row selected' : 'library-row'} key={document.id} role="row">
+                  <span className="pick-cell">
+                    <input
+                      type="checkbox"
+                      aria-label={`选择《${document.title}》`}
+                      checked={selected.has(document.id)}
+                      onChange={(event) => toggleSelected(document.id, event.target.checked)}
+                    />
                   </span>
-                  <strong>{document.title}</strong>
-                </span>
-                {/* 来源单独成列：批量用主色、单条弱化，整页每行都挂标签才不会太吵 */}
-                <span className="origin-cell">
-                  <span
-                    className={`origin-badge ${document.source_kind}`}
-                    title={document.source_kind === 'batch' ? '来自批量提取' : '来自单条提取'}
-                  >
-                    {document.source_kind === 'batch' ? '批量' : '单条'}
-                  </span>
-                </span>
-                <span className="platform-cell"><PlatformBadge platform={document.platform} /></span>
-                {/* 整行是链接，作者要拦下冒泡，否则点作者会先跳进编辑页 */}
-                <span className="author-cell">
-                  {document.uploader ? (
-                    <button
-                      className="author-link"
-                      type="button"
-                      title={`只看「${document.uploader}」的文案`}
-                      onClick={(event) => { event.preventDefault(); event.stopPropagation(); pickAuthor(document.uploader as string) }}
+                  {/* 标题即总结稿入口：这一列的点击面积最大，主产物就放这儿 */}
+                  {summary ? (
+                    <Link
+                      className="title-cell"
+                      to={`/summaries/${summary.id}`}
+                      title="打开总结稿编辑页"
                     >
-                      {document.uploader}
+                      <span className="cover-thumb">
+                        <Film size={15} />
+                        {document.has_cover && (
+                          <img
+                            src={api.coverUrl(document.id)}
+                            alt=""
+                            loading="lazy"
+                            onError={(event) => { event.currentTarget.style.display = 'none' }}
+                          />
+                        )}
+                      </span>
+                      <strong>{document.title}</strong>
+                    </Link>
+                  ) : (
+                    <span className="title-cell">
+                      <span className="cover-thumb"><Film size={15} /></span>
+                      <strong>{document.title}</strong>
+                    </span>
+                  )}
+                  {/* 来源单独成列：批量用主色、单条弱化，整页每行都挂标签才不会太吵 */}
+                  <span className="origin-cell">
+                    <span
+                      className={`origin-badge ${document.source_kind}`}
+                      title={document.source_kind === 'batch' ? '来自批量提取' : '来自单条提取'}
+                    >
+                      {document.source_kind === 'batch' ? '批量' : '单条'}
+                    </span>
+                  </span>
+                  <span className="platform-cell"><PlatformBadge platform={document.platform} /></span>
+                  <span className="author-cell">
+                    {document.uploader ? (
+                      <button
+                        className="author-link"
+                        type="button"
+                        title={`只看「${document.uploader}」的记录`}
+                        onClick={() => pickAuthor(document.uploader as string)}
+                      >
+                        {document.uploader}
+                      </button>
+                    ) : '—'}
+                  </span>
+                  <span className="word-cell"><span className="mobile-only">字数 </span>{document.word_count}</span>
+                  <span className="date-cell">{dateLabel(document.updated_at)}</span>
+                  {/* 两个出口并列：总结稿和原始文案都能从这一行直接进 */}
+                  <span className="row-actions">
+                    {summary && (
+                      <Link className="text-button" to={`/summaries/${summary.id}`} title="看 AI 总结稿">
+                        看总结稿
+                      </Link>
+                    )}
+                    <Link
+                      className="text-button"
+                      to={`/documents/${document.id}`}
+                      state={{ from: '/summaries', label: '总结文档' }}
+                      title="看提取出来的原始文案"
+                    >
+                      看文案
+                    </Link>
+                    <button
+                      className="icon-button danger"
+                      type="button"
+                      onClick={() => void remove(document)}
+                      disabled={removingId === document.id}
+                      aria-label={`删除《${document.title}》`}
+                      title="删除这条记录（文案和总结稿一起删）"
+                    >
+                      <Trash2 size={15} />
                     </button>
-                  ) : '—'}
-                </span>
-                <span className="word-cell"><span className="mobile-only">字数 </span>{document.word_count}</span>
-                <span className="date-cell">{dateLabel(document.updated_at)}</span>
-                {/* 整行是链接，删除按钮要拦下冒泡，避免点删除跳进编辑页 */}
-                <span className="row-actions">
-                  <button
-                    className="icon-button"
-                    type="button"
-                    onClick={(event) => { event.preventDefault(); event.stopPropagation(); void remove(document.id) }}
-                    disabled={removingId === document.id}
-                    aria-label={`删除《${document.title}》`}
-                    title="删除"
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </span>
-              </Link>
-            ))}
+                  </span>
+                </div>
+              )
+            })}
           </div>
           {cursor && <LoadMore label="加载更多" loading={loadingMore} onLoad={() => void loadMore()} />}
         </>}
       </section>
-      {/* 按作者浏览做成弹窗：作者可能有上百位，铺在页面里会把下面的文案列表整个顶下去 */}
+      {/* 按作者浏览做成弹窗：作者可能有上百位，铺在页面里会把下面的列表整个顶下去 */}
       {authorPanel && (
         <div className="modal-overlay" onClick={() => setAuthorPanel(false)} role="presentation">
           <section
@@ -408,9 +432,6 @@ export function LibraryPage() {
             </div>
           </section>
         </div>
-      )}
-      {previewId && (
-        <DocumentPreviewModal key={previewId} documentId={previewId} backTo="/library" backLabel="文案库" onClose={() => setPreviewId('')} />
       )}
     </div>
   )

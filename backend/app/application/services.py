@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ from app.infrastructure.models import (
     Document,
     Job,
     JobBatch,
+    SummaryDocument,
     TranscriptSegment,
     new_id,
 )
@@ -579,6 +581,7 @@ def list_documents(
     platform: str | None = None,
     uploader: str | None = None,
     sort: str = DEFAULT_DOCUMENT_SORT,
+    only_with_summary: bool = False,
     limit: int,
     cursor: str | None,
 ) -> tuple[list[Document], str | None]:
@@ -586,11 +589,18 @@ def list_documents(
 
     筛选与排序都在服务端做：分页之后只拿到一页数据，前端再过滤就变成「只筛当前这一页」，
     用户会以为库里只有这几条；排序同理，按字数排全库和排当前页是两回事。
+
+    `only_with_summary` 给「总结文档」栏目用：没出稿的文案不进那个列表。
     """
 
     return fetch_page(
         session,
-        _document_query(query=query, platform=platform, uploader=uploader),
+        _document_query(
+            query=query,
+            platform=platform,
+            uploader=uploader,
+            only_with_summary=only_with_summary,
+        ),
         DOCUMENT_SORTS.get(sort, DOCUMENT_SORTS[DEFAULT_DOCUMENT_SORT]),
         Document.id,
         limit=limit,
@@ -603,6 +613,7 @@ def _document_query(
     query: str | None = None,
     platform: str | None = None,
     uploader: str | None = None,
+    only_with_summary: bool = False,
 ):
     """文案的筛选条件。
 
@@ -615,6 +626,16 @@ def _document_query(
         stmt = stmt.where(Document.platform == platform)
     if uploader:
         stmt = stmt.where(Document.uploader == uploader)
+    if only_with_summary:
+        # 有稿子才算「这个栏目里的内容」：只有文案、稿子还没生成或生成失败的不列
+        stmt = stmt.where(
+            select(SummaryDocument.id)
+            .where(
+                SummaryDocument.document_id == Document.id,
+                SummaryDocument.status == SUMMARY_READY,
+            )
+            .exists()
+        )
     keyword = (query or "").strip()
     if keyword:
         matched_by_text = select(TranscriptSegment.document_id).where(
@@ -651,6 +672,7 @@ def export_documents_bundle(
     uploader: str | None = None,
     sort: str = DEFAULT_DOCUMENT_SORT,
     file_format: str = "txt",
+    only_with_summary: bool = False,
 ) -> bytes:
     """把文案打包成一个 zip：顺序与列表一致，每篇一个文件。
 
@@ -669,7 +691,12 @@ def export_documents_bundle(
         # 「我明明勾了它，怎么没导出来」变成需要解释的事。
         stmt = select(Document).where(Document.id.in_(wanted)).limit(MAX_EXPORT_SELECTION)
     else:
-        stmt = _document_query(query=query, platform=platform, uploader=uploader)
+        stmt = _document_query(
+            query=query,
+            platform=platform,
+            uploader=uploader,
+            only_with_summary=only_with_summary,
+        )
         # 多取一篇用来判断有没有超限，比再查一次 count 便宜
         stmt = stmt.limit(MAX_EXPORT_DOCUMENTS + 1)
 
@@ -692,6 +719,62 @@ def export_documents_bundle(
             f"一次最多导出 {MAX_EXPORT_DOCUMENTS} 篇，请按作者或平台分几次导出"
         )
     return documents_as_zip(documents, file_format=file_format)
+
+
+# 总结稿的可展示状态：正在生成和生成失败的都不算「出了稿」
+SUMMARY_READY = "ready"
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryDigest:
+    """一条文案最新那份成稿 + 份数，给「总结文档」栏目的一行用。"""
+
+    id: str
+    title: str
+    count: int
+
+
+def summary_digests(session: Session, document_ids: list[str]) -> dict[str, SummaryDigest]:
+    """一批文案各自的最新成稿。
+
+    一次查完再分组：列表一页二十行，逐行去问一次总结稿就是 N+1 次查询。
+    """
+
+    if not document_ids:
+        return {}
+    rows = session.execute(
+        select(SummaryDocument.document_id, SummaryDocument.id, SummaryDocument.title)
+        .where(
+            SummaryDocument.document_id.in_(document_ids),
+            SummaryDocument.status == SUMMARY_READY,
+        )
+        .order_by(SummaryDocument.created_at.desc(), SummaryDocument.id.desc())
+    ).all()
+    counts: dict[str, int] = {}
+    newest: dict[str, tuple[str, str]] = {}
+    for document_id, summary_id, title in rows:
+        counts[document_id] = counts.get(document_id, 0) + 1
+        # 已经排过序：第一次遇到的就是最新那份
+        newest.setdefault(document_id, (summary_id, title))
+    return {
+        document_id: SummaryDigest(id=summary_id, title=title, count=counts[document_id])
+        for document_id, (summary_id, title) in newest.items()
+    }
+
+
+def list_document_summaries(session: Session, document_id: str) -> list[SummaryDocument]:
+    """同一条文案的全部成稿，新的在前；编辑页据此切换版本。"""
+
+    return list(
+        session.scalars(
+            select(SummaryDocument)
+            .where(
+                SummaryDocument.document_id == document_id,
+                SummaryDocument.status == SUMMARY_READY,
+            )
+            .order_by(SummaryDocument.created_at.desc(), SummaryDocument.id.desc())
+        )
+    )
 
 
 def list_document_authors(
