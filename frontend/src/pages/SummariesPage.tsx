@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import { EmptyState } from '../components/EmptyState'
 import { SummaryExportPreview } from '../components/ExportPreviewModal'
 import { LoadMore } from '../components/LoadMore'
-import { useSummaryCatalog } from '../components/SummaryOptionsPanel'
+import { useSummaryCatalog } from '../lib/summaryCatalog'
 import { api } from '../lib/api'
 import type { SummaryDocument } from '../types'
 
@@ -30,41 +30,69 @@ export function SummariesPage() {
   const { catalog } = useSummaryCatalog()
   const [items, setItems] = useState<SummaryDocument[]>([])
   const [cursor, setCursor] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState('')
   const [docType, setDocType] = useState('')
+  // 搜索词/筛选一变就是一次新请求：用「请求键」推出 loading，
+  // 省掉 effect 里那次同步 setState（同步写状态会多一轮级联渲染）
+  const requestKey = `${query}\u0000${docType}`
+  const [settledKey, setSettledKey] = useState('')
+  const [loadingMore, setLoadingMore] = useState(false)
+  const loading = loadingMore || settledKey !== requestKey
   const [error, setError] = useState('')
   const [busyId, setBusyId] = useState('')
   // 导出前先看一遍：这里存的是要预览的总结稿 id
   const [exportPreviewId, setExportPreviewId] = useState('')
 
-  const load = useCallback(
-    async (reset: boolean) => {
-      setLoading(true)
-      setError('')
-      try {
-        const page = await api.summaries({
-          q: query || undefined,
-          doc_type: docType || undefined,
-          limit: 20,
-          cursor: reset ? null : cursor,
-        })
-        setItems((current) => (reset ? page.items : [...current, ...page.items]))
-        setCursor(page.next_cursor)
-      } catch (reason) {
-        setError(reason instanceof Error ? reason.message : '读取总结文档失败')
-      } finally {
-        setLoading(false)
-      }
-    },
-    [cursor, docType, query],
+  // 只负责发请求，不碰状态：这样它既能被 effect 用，也能被「加载更多」用
+  const fetchPage = useCallback(
+    (cursorValue: string | null) =>
+      api.summaries({
+        q: query || undefined,
+        doc_type: docType || undefined,
+        limit: 20,
+        cursor: cursorValue,
+      }),
+    [docType, query],
   )
 
+  // 搜索词或筛选项变化时重新从第一页取。
+  // 状态只写在 promise 的回调里：effect 体内同步写会多一轮级联渲染。
   useEffect(() => {
-    // 搜索词或筛选项变化时重新从第一页取
-    void load(true)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, docType])
+    let active = true
+    const key = `${query}\u0000${docType}`
+    fetchPage(null)
+      .then((page) => {
+        if (!active) return
+        setItems(page.items)
+        setCursor(page.next_cursor)
+        setError('')
+      })
+      .catch((reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : '读取总结文档失败')
+      })
+      .finally(() => {
+        // 记下「这一轮取完了」：键还是当前这个键时，loading 自然落回 false
+        if (active) setSettledKey(key)
+      })
+    return () => {
+      active = false
+    }
+  }, [fetchPage, query, docType])
+
+  const loadMore = async () => {
+    if (!cursor) return
+    setLoadingMore(true)
+    try {
+      const page = await fetchPage(cursor)
+      setItems((current) => [...current, ...page.items])
+      setCursor(page.next_cursor)
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '读取总结文档失败')
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   const remove = async (summary: SummaryDocument) => {
     if (!window.confirm(`删除「${summary.title}」？原始文案会保留。`)) return
@@ -190,7 +218,13 @@ export function SummariesPage() {
         </ul>
       )}
 
-      {cursor && <LoadMore label="加载更多" loading={loading} onLoad={() => void load(false)} />}
+      {cursor && (
+        <LoadMore
+          label="加载更多"
+          loading={loading}
+          onLoad={() => void loadMore()}
+        />
+      )}
       {exportPreviewId && (
         <SummaryExportPreview
           key={exportPreviewId}

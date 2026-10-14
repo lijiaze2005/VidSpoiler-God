@@ -8,13 +8,10 @@ import { SummaryPreviewModal } from '../components/SummaryPreviewModal'
 import { TaskExecution } from '../components/TaskExecution'
 import { api } from '../lib/api'
 import { isOfflineMode } from '../lib/account'
-import {
-  defaultSummaryOptions,
-  SummaryOptionsPanel,
-  useSummaryCatalog,
-} from '../components/SummaryOptionsPanel'
+import { SummaryOptionsPanel } from '../components/SummaryOptionsPanel'
 import { jobDisplayTitle } from '../lib/jobDisplay'
-import type { Connector, SummaryDocument, SummaryOptions, SummaryStatus } from '../types'
+import { defaultSummaryOptions, loadSummaryCatalog } from '../lib/summaryCatalog'
+import type { Connector, SummaryDocument, SummaryOptionCatalog, SummaryOptions, SummaryStatus } from '../types'
 import { isRunningBatch } from '../lib/jobBatch'
 import { shortModelName } from '../lib/labels'
 import type { DocumentTitle, Job, JobBatch, JobBatchDetail, JobBatchPreflight, ModelCatalog, RecognitionModel } from '../types'
@@ -79,7 +76,8 @@ export function WorkbenchPage() {
   // 当前展示的批次详情：批量执行时右栏要逐条显示子任务，只有 id 看不到每条的状态
   const [batchDetail, setBatchDetail] = useState<JobBatchDetail | null>(null)
   // 总结是必做步骤：提交前就把要求勾好，提取完成会自动生成总结文档
-  const { catalog: summaryCatalog, error: summaryCatalogError } = useSummaryCatalog()
+  const [summaryCatalog, setSummaryCatalog] = useState<SummaryOptionCatalog | null>(null)
+  const [summaryCatalogError, setSummaryCatalogError] = useState('')
   const [summaryOptions, setSummaryOptions] = useState<SummaryOptions>(() => defaultSummaryOptions(null))
   const [summaryStatus, setSummaryStatus] = useState<SummaryStatus | null>(null)
   const [singleEstimate, setSingleEstimate] = useState<{ total: number; high: number; tokens: number } | null>(null)
@@ -167,10 +165,8 @@ export function WorkbenchPage() {
   useEffect(() => {
     if (captureMode !== 'single') return
     const value = source.trim()
-    if (!value) {
-      setSingleEstimate(null)
-      return
-    }
+    // 空输入不预估：读的时候按「还没填链接」忽略上一次结果，不在这里同步写状态
+    if (!value) return
     let active = true
     const timer = window.setTimeout(() => {
       void api.preflightBatch([value], optionsRef.current)
@@ -261,19 +257,36 @@ export function WorkbenchPage() {
     api.summaryStatus().then(setSummaryStatus).catch(() => undefined)
   }, [])
 
+  // 选项目录到位后补上默认值（首屏渲染时目录还没回来）。
+  // 顺手把目录也存下来给面板用。写状态待在 promise 回调里，不在 effect 体内同步写。
   useEffect(() => {
-    if (!summaryCatalog) return
-    // 选项目录到位后补上默认值（首屏渲染时目录还没回来）
-    setSummaryOptions((current) =>
-      current.sections.length ? current : defaultSummaryOptions(summaryCatalog),
-    )
-  }, [summaryCatalog])
+    let active = true
+    loadSummaryCatalog()
+      .then((catalog) => {
+        if (!active) return
+        setSummaryCatalog(catalog)
+        setSummaryOptions((current) =>
+          current.sections.length ? current : defaultSummaryOptions(catalog),
+        )
+      })
+      .catch((reason: unknown) => {
+        if (!active) return
+        setSummaryCatalogError(
+          reason instanceof Error ? reason.message : '读取总结选项失败',
+        )
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
+  // 清空链接后不再显示上一次的预估：读的时候兜一层就够了
+  const activeSingleEstimate = captureMode === 'single' && source.trim() ? singleEstimate : null
   const estimateText = (() => {
-    const total = captureMode === 'batch' ? batchPreflight?.estimate?.total_seconds : singleEstimate?.total
-    const high = captureMode === 'batch' ? batchPreflight?.estimate?.total_high_seconds : singleEstimate?.high
+    const total = captureMode === 'batch' ? batchPreflight?.estimate?.total_seconds : activeSingleEstimate?.total
+    const high = captureMode === 'batch' ? batchPreflight?.estimate?.total_high_seconds : activeSingleEstimate?.high
     if (!total) return null
-    const tokens = captureMode === 'batch' ? batchPreflight?.estimated_tokens ?? 0 : singleEstimate?.tokens ?? 0
+    const tokens = captureMode === 'batch' ? batchPreflight?.estimated_tokens ?? 0 : activeSingleEstimate?.tokens ?? 0
     const minutes = (value: number) => Math.max(1, Math.round(value / 60))
     const tokenText = tokens ? ` · 约 ${(tokens / 10000).toFixed(1)} 万 token` : ''
     return `预计约 ${minutes(total)}～${minutes(high || total)} 分钟${tokenText}（粗估，解析出时长后会更新）`

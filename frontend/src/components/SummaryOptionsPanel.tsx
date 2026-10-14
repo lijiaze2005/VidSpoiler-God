@@ -1,7 +1,5 @@
 import { AlertTriangle, LoaderCircle, Sparkles } from 'lucide-react'
-import { useEffect, useState } from 'react'
 
-import { api } from '../lib/api'
 import type { SummaryOptionCatalog, SummaryOptionGroup, SummaryOptions } from '../types'
 import { PromptTemplatePicker } from './PromptTemplatePicker'
 
@@ -9,80 +7,6 @@ import { PromptTemplatePicker } from './PromptTemplatePicker'
 // 选项清单由后端下发（/api/summary-options），前端不硬编码取值，
 // 以后管理员能在后台增删选项时，这里不用改。
 // 2026-10 改版：去掉折叠，文档类型直接铺成大卡片；详细程度默认「逐段详尽」。
-
-let catalogCache: SummaryOptionCatalog | null = null
-
-export function useSummaryCatalog() {
-  const [catalog, setCatalog] = useState<SummaryOptionCatalog | null>(catalogCache)
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    if (catalog) return
-    api
-      .summaryOptions()
-      .then((value) => {
-        catalogCache = value
-        setCatalog(value)
-      })
-      .catch((reason: unknown) => {
-        setError(reason instanceof Error ? reason.message : '读取总结选项失败')
-      })
-  }, [catalog])
-
-  return { catalog, error }
-}
-
-export function defaultSummaryOptions(catalog: SummaryOptionCatalog | null): SummaryOptions {
-  const pickMulti = (id: string): string[] => {
-    if (!catalog) return []
-    const group = catalog.groups.find((item) => item.id === id)
-    const value = catalog.defaults[id]
-    return Array.isArray(value) ? value : group?.default ?? []
-  }
-  const pickSingle = (id: string): string => {
-    if (!catalog) return ''
-    const group = catalog.groups.find((item) => item.id === id)
-    const value = catalog.defaults[id]
-    return typeof value === 'string' ? value : group?.default[0] ?? ''
-  }
-  const docType = pickSingle('doc_type') || 'general'
-  return {
-    doc_type: docType,
-    sections: catalog?.default_sections[docType] ?? [],
-    elements: pickMulti('elements'),
-    // 详细程度强制默认最详尽：后端默认 standard，但用户要 deep（逐段详尽）
-    detail: 'deep',
-    timestamps: pickSingle('timestamps') || 'key',
-    tone: pickSingle('tone') || 'neutral',
-    language: pickSingle('language') || 'zh',
-    extras: pickMulti('extras'),
-    custom_prompt: '',
-  }
-}
-
-// 折叠状态下的一行摘要：不展开也知道自己选了什么
-export function describeSummaryOptions(
-  options: SummaryOptions,
-  catalog: SummaryOptionCatalog | null,
-): string {
-  if (!catalog) return '标准'
-  const label = (groupId: string, id: string) =>
-    catalog.labels[groupId as 'doc_type' | 'sections']?.[id] ??
-    catalog.groups
-      .find((group) => group.id === groupId)
-      ?.choices.find((choice) => choice.id === id)?.label ??
-      id
-  const parts = [
-    label('doc_type', options.doc_type),
-    options.sections.length ? `${options.sections.length} 个章节` : '',
-    label('detail', options.detail),
-    options.elements.length ? `${options.elements.length} 种呈现` : '纯段落',
-    options.extras.length
-      ? `附${options.extras.map((id) => label('extras', id)).join('、')}`
-      : '',
-  ]
-  return parts.filter(Boolean).join(' · ')
-}
 
 interface Props {
   value: SummaryOptions

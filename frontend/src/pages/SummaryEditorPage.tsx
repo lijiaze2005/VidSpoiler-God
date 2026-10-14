@@ -28,15 +28,15 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 
-import {
-  defaultSummaryOptions,
-  describeSummaryOptions,
-  SummaryOptionsPanel,
-  useSummaryCatalog,
-} from '../components/SummaryOptionsPanel'
+import { SummaryOptionsPanel } from '../components/SummaryOptionsPanel'
 import { ExportPreviewModal } from '../components/ExportPreviewModal'
 import { api } from '../lib/api'
 import { copyText } from '../lib/clipboard'
+import {
+  defaultSummaryOptions,
+  describeSummaryOptions,
+  useSummaryCatalog,
+} from '../lib/summaryCatalog'
 import type { SummaryDetail, SummaryOptions } from '../types'
 
 // 总结稿编辑页：TipTap 富文本，工具栏向 Word 靠拢（字体、字号、颜色、对齐、表格）。

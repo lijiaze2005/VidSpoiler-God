@@ -78,7 +78,10 @@ export function EditorPage() {
   )
   // 当前编辑框里的内容：保存请求回来时用它判断「这期间有没有新输入」
   const currentTextRef = useRef('')
-  currentTextRef.current = wholeDraft ?? wholeText
+  // 只在 effect 里同步这份值：渲染期写 ref 会和并发渲染打架，读的时候也拿不到确定的版本
+  useEffect(() => {
+    currentTextRef.current = wholeDraft ?? wholeText
+  }, [wholeDraft, wholeText])
 
   useEffect(() => {
     let active = true
