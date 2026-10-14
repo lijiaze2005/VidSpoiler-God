@@ -68,7 +68,14 @@ def _requirement_lines(options: SummaryOptions) -> list[str]:
         _LANGUAGE_LINES[options.language],
         _TIMESTAMP_LINES[options.timestamps],
         f"篇幅：{low}~{high} 字",
-        "只用转写稿中出现的信息，不得编造；信息不足时写「原文未提及」",
+        (
+            "你要写的是「这条视频讲了什么」，成稿里只讲内容本身："
+            "不要出现「转写稿」「字幕」「文字稿」「素材」「上文/下文」这类词，"
+            "也不要写「视频中提到」「材料中显示」这种转述口吻——直接把内容陈述出来。"
+            "反例：「转写稿中提到，许可证决定别人能拿你的代码做什么」；"
+            "正例：「许可证决定别人能拿你的代码做什么」。"
+        ),
+        "只使用素材里出现的信息，不得编造；信息不足时写「视频未提及」",
     ]
     lines.extend(_EXTRA_LINES[item] for item in options.extras)
     lines.extend(_ELEMENT_LINES[item] for item in options.elements)
@@ -82,7 +89,10 @@ def _requirement_lines(options: SummaryOptions) -> list[str]:
 
 def _body(options: SummaryOptions, *, title: str | None) -> list[str]:
     lines = [
-        f"{_PERSONA[options.doc_type]}。下面是一段视频的语音转写稿，含时间码。",
+        (
+            f"{_PERSONA[options.doc_type]}。下面给出一段视频的语音内容（含时间码），"
+            "它是你写作的素材：仅供你理解内容，本身不要出现在成稿里。"
+        ),
         "",
         "请严格按下面的章节输出 Markdown 文档，不要增删章节，标题与顺序必须一致：",
         _skeleton(options),
@@ -100,7 +110,7 @@ def build_summary_prompt(
     options: SummaryOptions, transcript: str, *, title: str | None = None
 ) -> tuple[str, str]:
     lines = _body(options, title=title)
-    lines.extend(["转写稿：", transcript.strip()])
+    lines.extend(["素材（视频语音内容，仅供你理解，不要引用它的说法）：", transcript.strip()])
     return _PERSONA[options.doc_type], "\n".join(lines)
 
 
@@ -111,6 +121,7 @@ def build_digest_prompt(index: int, total: int, transcript: str) -> tuple[str, s
             f"下面是一段视频转写稿的第 {index} 段（共 {total} 段）。",
             "请提炼这一段的要点，逐条输出，每条一行，格式为「[时间码] 要点」。",
             "要点里要保留具体数字、结论、金句与专有名词，不要概括成空话。",
+            "要点直接用内容本身陈述，不要写「转写稿里说」「视频中提到」这类转述口吻。",
             "只输出要点列表，不要写引言或总结。",
             "",
             "转写稿：",

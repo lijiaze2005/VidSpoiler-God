@@ -47,7 +47,17 @@ def test_extras_add_instruction_lines():
 def test_prompt_forbids_fabrication():
     _, user = build_summary_prompt(_options(), "稿")
     assert "不得编造" in user
-    assert "原文未提及" in user
+    assert "视频未提及" in user
+
+
+def test_prompt_forbids_talking_about_the_transcript():
+    """成稿是在讲视频内容，不是讲「转写稿」本身。"""
+
+    _, user = build_summary_prompt(_options(), "稿")
+    assert "不要出现「转写稿」" in user
+    assert "正例" in user
+    _, digest = build_digest_prompt(1, 2, "稿")
+    assert "不要写「转写稿里说」" in digest
 
 
 def test_digest_prompt_counts_and_keeps_timecodes():
