@@ -3,13 +3,87 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f7f4ef" />
-    <meta name="description" content="纯本地视频文案提取与校对工作台" />
+    <meta name="theme-color" content="#f0f0f0" />
+    <meta name="description" content="VidSpoiler：不想看完整视频？直接帮你提取字幕、转写语音并生成总结，纯本地处理。" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>文案工作台</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Serif+SC:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <title>VidSpoiler</title>
   </head>
   <body>
+    <!-- 浅色星空背景层：全页面共享，粉色调星点缓慢上移（Uiverse.io jaykdoe 组件浅色化） -->
+    <div id="stars" class="star-layer" aria-hidden="true"></div>
+    <div id="stars2" class="star-layer" aria-hidden="true"></div>
+    <div id="stars3" class="star-layer" aria-hidden="true"></div>
+    <style>
+      .star-layer {
+        position: fixed;
+        top: 0;
+        left: 0;
+        border-radius: 50%;
+        pointer-events: none;
+        z-index: 0;
+      }
+      #stars {
+        width: 1px;
+        height: 1px;
+        animation: star-drift 60s linear infinite;
+      }
+      #stars2 {
+        width: 2px;
+        height: 2px;
+        animation: star-drift 100s linear infinite;
+      }
+      #stars3 {
+        width: 3px;
+        height: 3px;
+        animation: star-drift 140s linear infinite;
+      }
+      .star-layer::after {
+        content: ' ';
+        position: fixed;
+        top: 2000px;
+        left: 0;
+        width: inherit;
+        height: inherit;
+        border-radius: inherit;
+        box-shadow: var(--after-shadow, none);
+      }
+      @keyframes star-drift {
+        from { transform: translateY(0); }
+        to { transform: translateY(-2000px); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .star-layer { animation: none !important; }
+      }
+    </style>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      // 生成三层粉色星点坐标（不依赖 React，应用启动即就位）
+      (function () {
+        var colors = ['rgba(230, 122, 158, 0.8)', 'rgba(230, 122, 158, 0.65)', 'rgba(230, 122, 158, 0.5)']
+        var counts = [150, 90, 50]
+        var ids = ['stars', 'stars2', 'stars3']
+        for (var layer = 0; layer < ids.length; layer++) {
+          var el = document.getElementById(ids[layer])
+          if (!el) continue
+          var parts = []
+          for (var i = 0; i < counts[layer]; i++) {
+            parts.push(
+              Math.floor(Math.random() * 2000) + 'px ' +
+              Math.floor(Math.random() * 2000) + 'px ' +
+              colors[layer]
+            )
+          }
+          el.style.boxShadow = parts.join(', ')
+          el.style.setProperty('--after-shadow', el.style.boxShadow)
+        }
+      })()
+    </script>
   </body>
 </html>

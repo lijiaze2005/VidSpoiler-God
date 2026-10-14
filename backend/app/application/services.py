@@ -66,6 +66,8 @@ DEFAULT_SETTINGS = {
 
 # 兜底解析（第三方聚合接口）的 Key 设置项：只写不读，明文不出后端
 FALLBACK_API_KEY_SETTING = "fallback_api_key"
+# DeepSeek（AI 总结）的 Key：用户在前端填写，DPAPI 加密存本机；优先级高于 .env.local
+DEEPSEEK_API_KEY_SETTING = "deepseek_api_key"
 
 # 旧版本存的是 auto / fast / accurate，读取时映射到具体模型，避免升级后设置失效。
 LEGACY_MODE_MODELS = {
@@ -1052,21 +1054,26 @@ def _rebuild_segments(
     return get_document(session, document.id) or document
 
 
-def read_settings(session: Session) -> dict[str, str | bool]:
+def read_settings(session: Session) -> dict[str, object]:
     stored = {item.key: item.value for item in session.scalars(select(AppSetting))}
     merged = DEFAULT_SETTINGS | stored
     default_model = stored.get("default_model") or LEGACY_MODE_MODELS.get(
         stored.get("default_mode", ""),
         DEFAULT_SETTINGS["default_model"],
     )
+    fallback_key = read_fallback_api_key(session)
+    deepseek_key = effective_deepseek_api_key(session).strip()
     return {
         "theme": merged["theme"],
         "default_model": default_model,
         "prefer_subtitle": merged["prefer_subtitle"] == "true",
         "keep_media": merged["keep_media"] == "true",
         "storage_path": merged["storage_path"],
-        # Key 明文不回传，前端只知道配了没有
-        "fallback_api_key_set": read_fallback_api_key(session) is not None,
+        # Key 明文不回传，前端只知道配了没有、配了多少位（界面黑点占位用）
+        "fallback_api_key_set": fallback_key is not None,
+        "fallback_api_key_length": len(fallback_key) if fallback_key else 0,
+        "deepseek_api_key_set": bool(deepseek_key),
+        "deepseek_api_key_length": len(deepseek_key) if deepseek_key else 0,
         "auto_check_update": merged["auto_check_update"] == "true",
         "ignored_version": merged["ignored_version"],
     }
@@ -1101,12 +1108,77 @@ def write_fallback_api_key(session: Session, api_key: str) -> None:
     session.add(AppSetting(key=FALLBACK_API_KEY_SETTING, value=stored))
 
 
+def read_deepseek_api_key(session: Session) -> str | None:
+    """读取用户在前端填写的 DeepSeek Key；这是唯一的解密入口，明文不出本模块。"""
+
+    setting = session.get(AppSetting, DEEPSEEK_API_KEY_SETTING)
+    if setting is None or not setting.value:
+        return None
+    try:
+        return reveal_secret(setting.value)
+    except (CredentialError, ValueError) as exc:
+        logger.warning("DeepSeek API Key 解密失败：%s", exc)
+        return None
+
+
+def write_deepseek_api_key(session: Session, api_key: str) -> None:
+    """写入或清除 DeepSeek API Key（落库前加密，空串表示清除）。"""
+
+    setting = session.get(AppSetting, DEEPSEEK_API_KEY_SETTING)
+    if not api_key:
+        if setting is not None:
+            session.delete(setting)
+        return
+    stored = protect_secret(api_key)
+    if setting is not None:
+        setting.value = stored
+        return
+    session.add(AppSetting(key=DEEPSEEK_API_KEY_SETTING, value=stored))
+
+
+def effective_deepseek_api_key(session: Session) -> str:
+    """实际用于调用 DeepSeek 的 Key：用户在前端填的优先，否则回退 .env.local。"""
+
+    user_key = read_deepseek_api_key(session)
+    if user_key:
+        return user_key
+    return settings.deepseek_api_key
+
+
+def verify_deepseek_api_key(api_key: str) -> tuple[bool, str]:
+    """保存 Key 时顺手验一次：Key 对不对立刻知道，不用等任务失败。
+
+    只调免费的鉴权端点，不产生任何生成费用。
+    """
+
+    from app.infrastructure.deepseek import check_api_key
+
+    key = (api_key or "").strip()
+    official_shape = bool(re.fullmatch(r"sk-[0-9a-f]{32}", key))
+    # 日志里只记形状，不记 Key 本身：回头排查时能看出「用户填的」和「我们收到的」是否一致
+    logger.info(
+        "校验 DeepSeek Key：长度 %s，符合官方格式 %s，接口地址 %s",
+        len(key),
+        official_shape,
+        settings.deepseek_base_url,
+    )
+    if key and not official_shape:
+        return False, (
+            f"这个 Key 的格式不像 DeepSeek 官方的：官方是 sk- 加 32 位十六进制（共 35 位），"
+            f"你填的是 {len(key)} 位。请确认是从 platform.deepseek.com 复制的完整 Key"
+        )
+    return check_api_key(key, base_url=settings.deepseek_base_url)
+
+
 def update_settings(session: Session, patch: SettingPatch) -> dict[str, str | bool]:
     payload = patch.model_dump(exclude_none=True)
     # Key 要加密保存、且空串代表清除，不能走下面「原样入库」的通用分支
     api_key = payload.pop("fallback_api_key", None)
     if api_key is not None:
         write_fallback_api_key(session, api_key.strip())
+    deepseek_key = payload.pop("deepseek_api_key", None)
+    if deepseek_key is not None:
+        write_deepseek_api_key(session, deepseek_key.strip())
     for key, value in payload.items():
         stored_value = str(value).lower() if isinstance(value, bool) else str(value)
         setting = session.get(AppSetting, key)

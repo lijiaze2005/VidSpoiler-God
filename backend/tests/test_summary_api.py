@@ -98,7 +98,7 @@ def test_submit_is_blocked_without_key(monkeypatch):
         json={"source_type": "url", "source": "https://www.bilibili.com/video/BV1xx411c7mD"},
     )
     assert response.status_code == 400
-    assert ".env.local" in response.text
+    assert "设置" in response.text
 
 
 def test_preflight_returns_estimate_and_tokens():

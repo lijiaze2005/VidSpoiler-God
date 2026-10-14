@@ -1,4 +1,4 @@
-import { ChevronDown, LoaderCircle, Sparkles, TriangleAlert } from 'lucide-react'
+import { AlertTriangle, LoaderCircle, Sparkles } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { api } from '../lib/api'
@@ -7,6 +7,7 @@ import type { SummaryOptionCatalog, SummaryOptionGroup, SummaryOptions } from '.
 // 总结要求面板：用户只勾选项，不写提示词。
 // 选项清单由后端下发（/api/summary-options），前端不硬编码取值，
 // 以后管理员能在后台增删选项时，这里不用改。
+// 2026-10 改版：去掉折叠，文档类型直接铺成大卡片；详细程度默认「逐段详尽」。
 
 let catalogCache: SummaryOptionCatalog | null = null
 
@@ -31,37 +32,29 @@ export function useSummaryCatalog() {
 }
 
 export function defaultSummaryOptions(catalog: SummaryOptionCatalog | null): SummaryOptions {
-  if (!catalog) {
-    return {
-      doc_type: 'general',
-      sections: [],
-      elements: [],
-      detail: 'standard',
-      timestamps: 'key',
-      tone: 'neutral',
-      language: 'zh',
-      extras: [],
-      custom_prompt: '',
-    }
-  }
-  const pick = (id: string) => {
+  const pickMulti = (id: string): string[] => {
+    if (!catalog) return []
     const group = catalog.groups.find((item) => item.id === id)
     const value = catalog.defaults[id]
-    if (group?.kind === 'multi') {
-      return Array.isArray(value) ? value : group?.default ?? []
-    }
+    return Array.isArray(value) ? value : group?.default ?? []
+  }
+  const pickSingle = (id: string): string => {
+    if (!catalog) return ''
+    const group = catalog.groups.find((item) => item.id === id)
+    const value = catalog.defaults[id]
     return typeof value === 'string' ? value : group?.default[0] ?? ''
   }
-  const docType = pick('doc_type') as string
+  const docType = pickSingle('doc_type') || 'general'
   return {
     doc_type: docType,
-    sections: catalog.default_sections[docType] ?? [],
-    elements: pick('elements') as string[],
-    detail: pick('detail') as string,
-    timestamps: pick('timestamps') as string,
-    tone: pick('tone') as string,
-    language: pick('language') as string,
-    extras: pick('extras') as string[],
+    sections: catalog?.default_sections[docType] ?? [],
+    elements: pickMulti('elements'),
+    // 详细程度强制默认最详尽：后端默认 standard，但用户要 deep（逐段详尽）
+    detail: 'deep',
+    timestamps: pickSingle('timestamps') || 'key',
+    tone: pickSingle('tone') || 'neutral',
+    language: pickSingle('language') || 'zh',
+    extras: pickMulti('extras'),
     custom_prompt: '',
   }
 }
@@ -77,7 +70,7 @@ export function describeSummaryOptions(
     catalog.groups
       .find((group) => group.id === groupId)
       ?.choices.find((choice) => choice.id === id)?.label ??
-    id
+      id
   const parts = [
     label('doc_type', options.doc_type),
     options.sections.length ? `${options.sections.length} 个章节` : '',
@@ -108,14 +101,13 @@ export function SummaryOptionsPanel({
   error,
   estimate,
   disabled,
-  defaultOpen = true,
 }: Props) {
   if (!catalog) {
     return (
       <div className="summary-options-panel muted">
         {error ? (
           <p className="batch-preflight issues" role="alert">
-            <TriangleAlert size={15} /> {error}
+            <AlertTriangle size={15} /> {error}
           </p>
         ) : (
           <p className="batch-preflight pending">
@@ -131,7 +123,6 @@ export function SummaryOptionsPanel({
       const sections = value.sections.includes(id)
         ? value.sections.filter((item) => item !== id)
         : [...value.sections, id]
-      // 一个章节都不留时回到该类型的默认骨架，别生成一篇空文档
       onChange({
         ...value,
         sections: sections.length ? sections : catalog.default_sections[value.doc_type] ?? [],
@@ -148,7 +139,6 @@ export function SummaryOptionsPanel({
       return
     }
     if (group.id === 'elements') {
-      // 呈现方式可以一个都不选（那就是纯段落），所以不做任何回落
       onChange({
         ...value,
         elements: value.elements.includes(id)
@@ -158,7 +148,6 @@ export function SummaryOptionsPanel({
       return
     }
     if (group.id === 'doc_type') {
-      // 换文档类型就换上它的默认章节骨架，用户可以再改
       onChange({ ...value, doc_type: id, sections: catalog.default_sections[id] ?? [] })
       return
     }
@@ -185,59 +174,113 @@ export function SummaryOptionsPanel({
     return singles[group.id] === id
   }
 
+  const docTypeGroup = catalog.groups.find((g) => g.id === 'doc_type')
+  const detailGroup = catalog.groups.find((g) => g.id === 'detail')
+  const restGroups = catalog.groups.filter((g) => g.id !== 'doc_type' && g.id !== 'detail')
+
   return (
-    <details className="summary-options-disclosure" open={defaultOpen}>
-      <summary>
-        <span>总结文档要求</span>
-        <strong>{describeSummaryOptions(value, catalog)}</strong>
-        <small>
-          <ChevronDown size={14} />
-        </small>
-      </summary>
-      <div className="summary-options">
-        {catalog.groups.map((group) => (
-          <div className="option-group" key={group.id}>
-            <div className="option-group-head">
-              <span>{group.label}</span>
-              {group.kind === 'multi' && <small>可多选</small>}
-            </div>
-            <div className="option-chips" role="group" aria-label={group.label}>
-              {group.choices.map((choice) => (
-                <button
-                  key={choice.id}
-                  type="button"
-                  className={isActive(group, choice.id) ? 'option-chip active' : 'option-chip'}
-                  aria-pressed={isActive(group, choice.id)}
-                  title={choice.hint || undefined}
-                  onClick={() => toggle(group, choice.id)}
-                  disabled={disabled}
-                >
-                  {choice.label}
-                </button>
-              ))}
-            </div>
+    <div className="summary-panel">
+      {/* 工作台区域：文档形式选择 */}
+      <div className="sp-banner">
+        <span className="sp-banner-tag">工作台区域</span>
+        <strong>选择文档形式</strong>
+      </div>
+
+      {docTypeGroup && (
+        <div className="option-group">
+          <div className="option-group-head"><span>{docTypeGroup.label}</span></div>
+          <div className="doc-type-grid" role="group" aria-label={docTypeGroup.label}>
+            {docTypeGroup.choices.map((choice) => (
+              <button
+                key={choice.id}
+                type="button"
+                className={isActive(docTypeGroup, choice.id) ? 'doc-type-tile active' : 'doc-type-tile'}
+                aria-pressed={isActive(docTypeGroup, choice.id)}
+                onClick={() => toggle(docTypeGroup, choice.id)}
+                disabled={disabled}
+              >
+                <strong>{choice.label}</strong>
+                {choice.hint && <small>{choice.hint}</small>}
+              </button>
+            ))}
           </div>
-        ))}
+        </div>
+      )}
+
+      {detailGroup && (
         <div className="option-group">
           <div className="option-group-head">
-            <span>补充要求（可选）</span>
-            <small>用一句话指导模型，最多 500 字；不会推翻上面的章节结构</small>
+            <span>{detailGroup.label}</span>
+            <small>默认最详尽</small>
           </div>
-          <textarea
-            className="summary-custom-prompt"
-            value={value.custom_prompt}
-            maxLength={500}
-            rows={2}
-            placeholder="例如：重点讲清楚许可证怎么选；把提到的工具名单独列一行"
-            onChange={(event) => onChange({ ...value, custom_prompt: event.target.value })}
-            disabled={disabled}
-          />
+          <div className="detail-switch" role="group" aria-label={detailGroup.label}>
+            {detailGroup.choices.map((choice) => (
+              <button
+                key={choice.id}
+                type="button"
+                className={isActive(detailGroup, choice.id) ? 'detail-opt active' : 'detail-opt'}
+                aria-pressed={isActive(detailGroup, choice.id)}
+                title={choice.hint || undefined}
+                onClick={() => toggle(detailGroup, choice.id)}
+                disabled={disabled}
+              >
+                <strong>{choice.label}</strong>
+                {choice.hint && <small>{choice.hint}</small>}
+              </button>
+            ))}
+          </div>
+          {value.detail !== 'deep' && (
+            <p className="detail-warning" role="alert">
+              <AlertTriangle size={14} />
+              已选简略档：可能遗漏细节，长视频建议用「逐段详尽」。
+            </p>
+          )}
         </div>
-        <p className="summary-options-note">
-          <Sparkles size={14} /> 提取完成后会自动按这套要求生成总结文档，生成后还能继续编辑。
-        </p>
-        {estimate && <p className="summary-estimate">{estimate}</p>}
+      )}
+
+      {restGroups.map((group) => (
+        <div className="option-group" key={group.id}>
+          <div className="option-group-head">
+            <span>{group.label}</span>
+            {group.kind === 'multi' && <small>可多选</small>}
+          </div>
+          <div className="option-chips" role="group" aria-label={group.label}>
+            {group.choices.map((choice) => (
+              <button
+                key={choice.id}
+                type="button"
+                className={isActive(group, choice.id) ? 'option-chip active' : 'option-chip'}
+                aria-pressed={isActive(group, choice.id)}
+                title={choice.hint || undefined}
+                onClick={() => toggle(group, choice.id)}
+                disabled={disabled}
+              >
+                {choice.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+
+      <div className="option-group">
+        <div className="option-group-head">
+          <span>补充要求（可选）</span>
+          <small>用一句话指导模型，最多 500 字；不会推翻上面的章节结构</small>
+        </div>
+        <textarea
+          className="summary-custom-prompt"
+          value={value.custom_prompt}
+          maxLength={500}
+          rows={2}
+          placeholder="例如：重点讲清楚许可证怎么选；把提到的工具名单独列一行"
+          onChange={(event) => onChange({ ...value, custom_prompt: event.target.value })}
+          disabled={disabled}
+        />
       </div>
-    </details>
+      <p className="summary-options-note">
+        <Sparkles size={14} /> 提取完成后会自动按这套要求生成总结文档，生成后还能继续编辑。
+      </p>
+      {estimate && <p className="summary-estimate">{estimate}</p>}
+    </div>
   )
 }

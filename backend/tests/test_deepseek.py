@@ -35,7 +35,8 @@ def test_missing_key_raises_key_missing():
     with pytest.raises(DeepSeekError) as excinfo:
         DeepSeekClient("", base_url="https://api.deepseek.com", model="deepseek-chat")
     assert excinfo.value.code == DeepSeekError.KEY_MISSING
-    assert ".env.local" in str(excinfo.value)
+    # Key 现在在应用的设置页里填（加密存本机），提示语指向那里
+    assert "设置" in str(excinfo.value)
 
 
 def test_401_maps_to_auth_without_retry():

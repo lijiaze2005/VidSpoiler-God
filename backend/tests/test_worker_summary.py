@@ -66,7 +66,7 @@ def _prepare_job(session, *, segments=("第一句", "第二句")):
 def test_summarize_stage_writes_document_and_timings(monkeypatch):
     init_database()
     provider = StubProvider(reply=GOOD_MARKDOWN)
-    monkeypatch.setattr(worker_module, "build_summary_client", lambda: provider)
+    monkeypatch.setattr(worker_module, "build_summary_client", lambda *_args, **_kwargs: provider)
     with SessionLocal() as session:
         job_id, document_id = _prepare_job(session)
         LocalWorker()._summarize(
@@ -84,7 +84,7 @@ def test_summarize_stage_writes_document_and_timings(monkeypatch):
 def test_summarize_uses_saved_options(monkeypatch):
     init_database()
     provider = StubProvider(reply=GOOD_MARKDOWN)
-    monkeypatch.setattr(worker_module, "build_summary_client", lambda: provider)
+    monkeypatch.setattr(worker_module, "build_summary_client", lambda *_args, **_kwargs: provider)
     with SessionLocal() as session:
         job_id, document_id = _prepare_job(session)
         LocalWorker()._summarize(
@@ -99,7 +99,7 @@ def test_summarize_uses_saved_options(monkeypatch):
 def test_summarize_failure_keeps_transcript_and_leaves_summary_empty(monkeypatch):
     init_database()
     provider = StubProvider(error=DeepSeekError(DeepSeekError.QUOTA, "余额不足"))
-    monkeypatch.setattr(worker_module, "build_summary_client", lambda: provider)
+    monkeypatch.setattr(worker_module, "build_summary_client", lambda *_args, **_kwargs: provider)
     with SessionLocal() as session:
         job_id, document_id = _prepare_job(session)
         job = session.get(Job, job_id)
@@ -112,7 +112,7 @@ def test_summarize_failure_keeps_transcript_and_leaves_summary_empty(monkeypatch
 def test_short_transcript_fails_before_calling_provider(monkeypatch):
     init_database()
     provider = StubProvider(reply=GOOD_MARKDOWN)
-    monkeypatch.setattr(worker_module, "build_summary_client", lambda: provider)
+    monkeypatch.setattr(worker_module, "build_summary_client", lambda *_args, **_kwargs: provider)
     with SessionLocal() as session:
         document = Document(
             title="太短",

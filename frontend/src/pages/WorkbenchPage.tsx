@@ -1,4 +1,4 @@
-import { ArrowRight, CircleCheck, FileText, FileUp, Link2, ListPlus, LoaderCircle, ShieldCheck, Sparkles, TriangleAlert } from 'lucide-react'
+import { ArrowRight, CircleCheck, Cpu, FileText, FileUp, Link2, ListPlus, LoaderCircle, Plug, Rocket, ShieldCheck, Sparkles, TriangleAlert } from 'lucide-react'
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 
@@ -14,7 +14,7 @@ import {
   useSummaryCatalog,
 } from '../components/SummaryOptionsPanel'
 import { jobDisplayTitle } from '../lib/jobDisplay'
-import type { SummaryDocument, SummaryOptions, SummaryStatus } from '../types'
+import type { Connector, SummaryDocument, SummaryOptions, SummaryStatus } from '../types'
 import { isRunningBatch } from '../lib/jobBatch'
 import { shortModelName } from '../lib/labels'
 import type { DocumentTitle, Job, JobBatch, JobBatchDetail, JobBatchPreflight, ModelCatalog, RecognitionModel } from '../types'
@@ -67,6 +67,8 @@ export function WorkbenchPage() {
   // 本次会话刚提交的任务：刷新页面后清空，任务执行面板不会回显历史任务
   const [focusedJobId, setFocusedJobId] = useState('')
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null)
+  // 平台连接器状态：首次使用引导横幅靠它判断「平台连接」是否完成
+  const [connectors, setConnectors] = useState<Connector[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState('')
@@ -201,6 +203,14 @@ export function WorkbenchPage() {
 
   useEffect(() => {
     let active = true
+    api.connectors()
+      .then((items) => active && setConnectors(items))
+      .catch(() => undefined)
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    let active = true
     Promise.allSettled([api.models(), api.settings()])
       .then(([catalogResult, settingsResult]) => {
         if (!active) return
@@ -223,6 +233,29 @@ export function WorkbenchPage() {
   const missingModels = models.filter((item) => item.state !== 'ready')
   const readyModels = models.filter((item) => item.state === 'ready')
   const selectedModel = models.find((item) => item.id === modelId)
+
+  // 首次使用引导：模型管理（有可用的识别模型）、平台连接（任一平台连接就绪，本地文件不算）
+  // 两项都完成（或用户设置完毕）后横幅自动消失；数据来自 API 真实状态，刷新/回来即更新
+  const pendingSetup = [
+    {
+      id: 'model',
+      title: '模型管理',
+      desc: '安装语音识别模型：视频没有字幕时，靠它在本地把声音转成文字。',
+      done: readyModels.length > 0,
+      to: '/models',
+      action: '去模型管理',
+      icon: Cpu,
+    },
+    {
+      id: 'connector',
+      title: '平台连接',
+      desc: '接入 B站、抖音等视频平台，链接里的视频和字幕才能被读取。',
+      done: connectors.some((item) => item.id !== 'local' && item.status === 'ready'),
+      to: '/connectors',
+      action: '去平台连接',
+      icon: Plug,
+    },
+  ].filter((item) => !item.done)
 
   useEffect(() => {
     api.summaryStatus().then(setSummaryStatus).catch(() => undefined)
@@ -389,11 +422,39 @@ export function WorkbenchPage() {
     <div className="page workbench-page">
       <header className="page-header hero-header">
         <div>
-          <h1>把视频，提取出可用的文案</h1>
-          <p>粘贴链接或导入本地文件。字幕抓取、语音识别、校对都在你这台电脑上完成。</p>
+          <h1>不想看完整视频？一键剧透成稿</h1>
+          <p>粘贴链接或导入本地文件，AI 自动抓取字幕、语音识别并生成总结，全程在你这台电脑完成。</p>
         </div>
         <div className="local-chip"><ShieldCheck size={16} /> 纯本地处理</div>
       </header>
+
+      {/* 首次使用引导：模型管理 / 平台连接未完成时显示，配好后自动消失 */}
+      {pendingSetup.length > 0 && (
+        <div className="setup-banner" role="note">
+          <div className="setup-banner-title">
+            <span className="setup-banner-mark"><Rocket size={18} /></span>
+            <div>
+              <strong>首次使用：先完成这两步</strong>
+              <p>配置完成后这里会自动消失。</p>
+            </div>
+          </div>
+          <div className="setup-banner-items">
+            {pendingSetup.map((item) => {
+              const Icon = item.icon
+              return (
+                <div className="setup-item" key={item.id}>
+                  <span className="setup-item-icon"><Icon size={16} /></span>
+                  <div className="setup-item-text">
+                    <strong>{item.title}</strong>
+                    <p>{item.desc}</p>
+                  </div>
+                  <Link className="setup-item-link" to={item.to}>{item.action} →</Link>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       {/* 左列：提取 + 最近文案；右列：任务动态竖条 */}
       <div className="workbench-grid">
@@ -402,10 +463,11 @@ export function WorkbenchPage() {
         <div className="capture-heading">
           <span className="capture-icon"><Link2 size={20} /></span>
           <div>
-            <h2 id="capture-title">开始一次提取</h2>
+            <h2 id="capture-title">新建项目</h2>
             <p>支持 B站、抖音、快手、小红书、视频号的链接或分享文案，也可以导入本地音视频文件</p>
           </div>
         </div>
+        <div className="capture-switch-row">
         <div className="segmented-switch" role="radiogroup" aria-label="提取方式">
           <button
             type="button"
@@ -426,15 +488,26 @@ export function WorkbenchPage() {
             <ListPlus size={16} /> 批量提取
           </button>
         </div>
+        {/* Key 状态只是个提醒，不是核心组件：做成小胶囊贴在切换器右侧，点它去设置 */}
+        {summaryStatus && (
+          <Link
+            className={summaryBlocked ? 'key-chip needs' : 'key-chip ok'}
+            to="/settings"
+            title={
+              summaryBlocked
+                ? '还没有配置 DeepSeek API Key，点这里去设置'
+                : '已配置 DeepSeek API Key（只加密保存在本机），点这里可修改'
+            }
+          >
+            {summaryBlocked ? <TriangleAlert size={13} /> : <CircleCheck size={13} />}
+            {summaryBlocked ? '未配置 Key · 点击设置' : 'Key 已设置 · 点击修改'}
+          </Link>
+        )}
+        </div>
         <form onSubmit={submit}>
           {offlineView && (
             <p className="batch-preflight issues" role="alert">
               <TriangleAlert size={15} /> 当前是「只看本机内容」模式：不能提交新任务；要提交请先登录账号。
-            </p>
-          )}
-          {summaryBlocked && summaryStatus && (
-            <p className="batch-preflight issues" role="alert">
-              <TriangleAlert size={15} /> {summaryStatus.message}
             </p>
           )}
           {captureMode === 'single' ? (

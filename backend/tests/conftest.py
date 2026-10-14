@@ -30,7 +30,10 @@ def stub_summary_provider(monkeypatch):
             body = "\n".join(f"{title}\n{filler}" for title in titles)
             return Completion(text=body, prompt_tokens=1, completion_tokens=1)
 
-    monkeypatch.setattr(worker_module, "build_summary_client", lambda: _StubProvider())
+    # 接受任意参数：真实现会带一个 session（用来读设置里保存的 Key），这里不关心
+    monkeypatch.setattr(
+        worker_module, "build_summary_client", lambda *_args, **_kwargs: _StubProvider()
+    )
 
 
 @pytest.fixture(autouse=True)

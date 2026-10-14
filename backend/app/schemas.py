@@ -319,6 +319,8 @@ class SettingPatch(BaseModel):
     storage_path: str | None = Field(default=None, max_length=1000)
     # 兜底解析接口的 API Key：只写不读（保存后接口只回传「是否已配置」），空串表示清除
     fallback_api_key: str | None = Field(default=None, max_length=200)
+    # DeepSeek（AI 总结）的 API Key：只写不读，空串表示清除
+    deepseek_api_key: str | None = Field(default=None, max_length=200)
     # 是否在启动时自动查新版本；ignored_version 是「跳过此版本」记下的版本号，空串表示恢复提示
     auto_check_update: bool | None = None
     ignored_version: str | None = Field(default=None, max_length=32)

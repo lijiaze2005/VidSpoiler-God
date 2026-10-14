@@ -10,7 +10,12 @@ from pathlib import Path
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from app.application.services import read_fallback_api_key, read_settings, safe_unlink_upload
+from app.application.services import (
+    effective_deepseek_api_key,
+    read_fallback_api_key,
+    read_settings,
+    safe_unlink_upload,
+)
 from app.application.summarization import SummaryRequest, generate_summary, save_summary
 from app.application.summary_text import transcript_with_timecodes
 from app.config import settings
@@ -51,10 +56,11 @@ from app.infrastructure.transcriber import ModelNotFoundError, NoSpeechError
 logger = logging.getLogger(__name__)
 
 
-def build_summary_client():
+def build_summary_client(session: Session | None = None):
     """总结用的模型客户端。测试里替换掉它，整条流水线就能不花钱地跑通。"""
 
-    return client_from_settings()
+    api_key = effective_deepseek_api_key(session) if session is not None else ""
+    return client_from_settings(api_key)
 
 
 def record_timing(session: Session, job: Job, key: str, seconds: float) -> None:
@@ -373,7 +379,7 @@ class LocalWorker:
 
         started = time.monotonic()
         result = generate_summary(
-            build_summary_client(),
+            build_summary_client(session),
             SummaryRequest(
                 options=options,
                 transcript=transcript,

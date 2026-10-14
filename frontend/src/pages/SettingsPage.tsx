@@ -1,4 +1,4 @@
-import {
+﻿import {
   Check,
   CloudDownload,
   Download,
@@ -10,6 +10,7 @@ import {
   MonitorCog,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
@@ -20,7 +21,7 @@ import { formatBytes } from '../lib/format'
 import { shortModelName } from '../lib/labels'
 import type { AppSettings, RecognitionModel, UpdatePackage, UpdateProgress, UpdateState } from '../types'
 
-const defaults: AppSettings = { theme: 'system', default_model: '', prefer_subtitle: false, keep_media: false, storage_path: '', fallback_api_key_set: false, auto_check_update: true, ignored_version: '' }
+const defaults: AppSettings = { theme: 'system', default_model: '', prefer_subtitle: false, keep_media: false, storage_path: '', fallback_api_key_set: false, fallback_api_key_length: 0, deepseek_api_key_set: false, deepseek_api_key_length: 0, auto_check_update: true, ignored_version: '' }
 
 /** 下载与校验都算「进行中」：这期间要持续轮询进度。 */
 function isRunning(progress: UpdateProgress | null) {
@@ -57,9 +58,16 @@ export function SettingsPage() {
   const [modelsLoading, setModelsLoading] = useState(true)
   const [modelsError, setModelsError] = useState('')
   const [modelsReloadKey, setModelsReloadKey] = useState(0)
-  // 兜底解析的 Key 只写不读：输入框留空表示「不动已配置的 Key」
+  // 两个 Key 都只写不读：明文不会回传到界面，已配置状态用黑点占位表示
   const [apiKey, setApiKey] = useState('')
-  const [apiKeyCleared, setApiKeyCleared] = useState(false)
+  const [dsKey, setDsKey] = useState('')
+  // 每个 Key 独立保存：确认/清除按钮各自调用接口，提示显示在本行
+  const [apiSaving, setApiSaving] = useState(false)
+  const [dsSaving, setDsSaving] = useState(false)
+  const [apiHint, setApiHint] = useState('')
+  const [dsHint, setDsHint] = useState('')
+  // 校验没过时提示用红色，避免「已保存」被误读成「能用」
+  const [dsCheckFailed, setDsCheckFailed] = useState(false)
   // 版本与更新
   const [updates, setUpdates] = useState<UpdateState | null>(null)
   const [checking, setChecking] = useState(false)
@@ -134,17 +142,13 @@ export function SettingsPage() {
     event.preventDefault()
     setSaving(true)
     setMessage('')
-    // Key 留空表示不改动已配置的值，所以只在「填了」或「点了清除」时才带上
+    // Key 由各自行内的「确认 / 清除」按钮独立保存，这里只保存其余设置
     const payload: Partial<AppSettings> = { ...settings }
-    if (apiKeyCleared) payload.fallback_api_key = ''
-    else if (apiKey.trim()) payload.fallback_api_key = apiKey.trim()
-    else delete payload.fallback_api_key
+    delete payload.fallback_api_key
+    delete payload.deepseek_api_key
     try {
       const saved = await api.updateSettings(payload)
       setSettings(saved)
-      setApiKey('')
-      setApiKeyCleared(false)
-      window.dispatchEvent(new CustomEvent('vtw:theme', { detail: saved.theme }))
       setMessage('设置已保存在本机')
     } catch (reason) {
       setMessage(reason instanceof Error ? reason.message : '保存失败')
@@ -153,9 +157,93 @@ export function SettingsPage() {
     }
   }
 
-  function toggleClearApiKey() {
-    setApiKey('')
-    setApiKeyCleared((value) => !value)
+  async function confirmApiKey() {
+    if (!apiKey.trim()) return
+    setApiSaving(true)
+    setApiHint('')
+    try {
+      const saved = await api.updateSettings({ fallback_api_key: apiKey.trim() })
+      setSettings(saved)
+      setApiKey('')
+      setApiHint('Key 已设置成功')
+    } catch (reason) {
+      setApiHint(reason instanceof Error ? reason.message : '保存失败')
+    } finally {
+      setApiSaving(false)
+    }
+  }
+
+  async function clearApiKey() {
+    setApiSaving(true)
+    setApiHint('')
+    try {
+      const saved = await api.updateSettings({ fallback_api_key: '' })
+      setSettings(saved)
+      setApiKey('')
+      setApiHint('Key 已清除')
+    } catch (reason) {
+      setApiHint(reason instanceof Error ? reason.message : '清除失败')
+    } finally {
+      setApiSaving(false)
+    }
+  }
+
+  async function confirmDsKey() {
+    if (!dsKey.trim()) return
+    setDsSaving(true)
+    setDsHint('')
+    try {
+      const saved = await api.updateSettings({ deepseek_api_key: dsKey.trim() })
+      setSettings(saved)
+      setDsKey('')
+      const check = saved.deepseek_key_check
+      if (check && !check.ok) {
+        setDsCheckFailed(true)
+        setDsHint(`已保存，但校验没过：${check.message}`)
+      } else if (check) {
+        setDsCheckFailed(false)
+        setDsHint(`已保存并校验通过：${check.message}`)
+      } else {
+        setDsCheckFailed(false)
+        setDsHint('Key 已设置成功')
+      }
+    } catch (reason) {
+      setDsHint(reason instanceof Error ? reason.message : '保存失败')
+    } finally {
+      setDsSaving(false)
+    }
+  }
+
+  async function clearDsKey() {
+    setDsSaving(true)
+    setDsHint('')
+    try {
+      const saved = await api.updateSettings({ deepseek_api_key: '' })
+      setSettings(saved)
+      setDsKey('')
+      setDsHint('Key 已清除')
+      setDsCheckFailed(false)
+    } catch (reason) {
+      setDsHint(reason instanceof Error ? reason.message : '清除失败')
+    } finally {
+      setDsSaving(false)
+    }
+  }
+
+  /** 校验当前生效的 Key：改了 Key 之后想知道到底能不能用，点这个 */
+  async function verifyDsKey() {
+    setDsSaving(true)
+    setDsHint('')
+    try {
+      const result = await api.verifyDeepseekKey()
+      setDsCheckFailed(!result.ok)
+      setDsHint(result.message)
+    } catch (reason) {
+      setDsCheckFailed(true)
+      setDsHint(reason instanceof Error ? reason.message : '校验失败')
+    } finally {
+      setDsSaving(false)
+    }
   }
 
   async function checkForUpdates() {
@@ -284,14 +372,51 @@ export function SettingsPage() {
               {modelsError && <span className="field-error" id="default-model-error" role="alert">{modelsError}<button className="text-button" type="button" onClick={() => { setModelsLoading(true); setModelsError(''); setModelsReloadKey((value) => value + 1) }}>重试</button></span>}
             </div>
           </div>
-          <label className="setting-row" htmlFor="theme"><span><strong>界面主题</strong><small>选「跟随系统」时会随 Windows 深浅色自动切换。</small></span><select id="theme" value={settings.theme} onChange={(event) => setSettings({ ...settings, theme: event.target.value as AppSettings['theme'] })}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+        </section>
+        <section className="settings-section panel">
+          <div className="settings-heading"><span><Sparkles size={19} /></span><div><h2>AI 总结（DeepSeek）</h2><p>提取完成后自动生成成稿用的模型 Key。</p></div></div>
+          <div className="setting-row">
+            <span>
+              <label htmlFor="deepseek-api-key"><strong>DeepSeek API Key</strong></label>
+              <small>到 <a href="https://platform.deepseek.com/" target="_blank" rel="noreferrer">platform.deepseek.com</a> 申请。Key 经 Windows 加密后只保存在本机，不会上传云端。</small>
+            </span>
+            <div className="setting-control">
+              <div className="api-key-field">
+                <input
+                  id="deepseek-api-key"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={settings.deepseek_api_key_set ? '•'.repeat(settings.deepseek_api_key_length) : '粘贴 sk-...'}
+                  value={dsKey}
+                  onChange={(event) => setDsKey(event.target.value)}
+                />
+                <button className="text-button" type="button" disabled={!dsKey.trim() || dsSaving} onClick={() => void confirmDsKey()}>
+                  {dsSaving ? '保存中' : '确认'}
+                </button>
+                {settings.deepseek_api_key_set && (
+                  <button className="text-button" type="button" disabled={dsSaving} onClick={() => void clearDsKey()}>
+                    清除
+                  </button>
+                )}
+                <button className="text-button" type="button" disabled={dsSaving} onClick={() => void verifyDsKey()} title="校验当前 Key 能不能用（免费接口，不消耗额度）">
+                  校验
+                </button>
+              </div>
+              <small className={dsCheckFailed ? 'field-hint error' : 'field-hint'}>
+                {dsHint || (settings.deepseek_api_key_set
+                  ? '已设置：提交提取后会自动生成总结'
+                  : '未配置：无法生成 AI 总结')}
+              </small>
+            </div>
+          </div>
         </section>
         <section className="settings-section panel">
           <div className="settings-heading"><span><CloudDownload size={19} /></span><div><h2>兜底解析</h2><p>本机解析失败时的备用通道。</p></div></div>
           <div className="setting-row">
             <span>
               <label htmlFor="fallback-api-key"><strong>兜底解析接口 API Key</strong></label>
-              <small>自建解析和 yt-dlp 都拿不到视频时（多为平台风控），改用第三方聚合接口取无水印直链继续识别；视频号只能走这条通道，必须配置。还没有 Key 可以到 <a href="https://api-new.ifphp.com/" target="_blank" rel="noreferrer">api-new.ifphp.com</a> 注册账号获取；留空则只用本机解析，Key 加密保存在本机、不会回传到界面。</small>
+              <small>自建解析和 yt-dlp 拿不到视频时（多为平台风控），改用第三方接口取无水印直链继续识别；视频号必须配置。可到 <a href="https://api-new.ifphp.com/" target="_blank" rel="noreferrer">api-new.ifphp.com</a> 注册获取。Key 加密保存在本机。</small>
             </span>
             <div className="setting-control">
               <div className="api-key-field">
@@ -300,23 +425,23 @@ export function SettingsPage() {
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder={apiKeyCleared ? '保存后清除' : settings.fallback_api_key_set ? '已配置，留空不改动' : '粘贴 API Key'}
+                  placeholder={settings.fallback_api_key_set ? '•'.repeat(settings.fallback_api_key_length) : '粘贴 API Key'}
                   value={apiKey}
-                  disabled={apiKeyCleared}
                   onChange={(event) => setApiKey(event.target.value)}
                 />
+                <button className="text-button" type="button" disabled={!apiKey.trim() || apiSaving} onClick={() => void confirmApiKey()}>
+                  {apiSaving ? '保存中' : '确认'}
+                </button>
                 {settings.fallback_api_key_set && (
-                  <button className="text-button" type="button" onClick={toggleClearApiKey}>
-                    {apiKeyCleared ? '取消' : '清除'}
+                  <button className="text-button" type="button" disabled={apiSaving} onClick={() => void clearApiKey()}>
+                    清除
                   </button>
                 )}
               </div>
               <small className="field-hint">
-                {apiKeyCleared
-                  ? '保存后移除已配置的 Key'
-                  : settings.fallback_api_key_set
-                    ? '已配置：主链路失败时会自动使用'
-                    : '未配置：主链路失败时直接报错'}
+                {apiHint || (settings.fallback_api_key_set
+                  ? '已设置：主链路失败时会自动使用'
+                  : '未配置：主链路失败时直接报错')}
               </small>
             </div>
           </div>

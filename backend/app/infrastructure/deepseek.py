@@ -47,8 +47,7 @@ class DeepSeekClient:
         if not api_key.strip():
             raise DeepSeekError(
                 DeepSeekError.KEY_MISSING,
-                "尚未配置 DeepSeek API Key：请在仓库根目录的 .env.local 里填写 "
-                "VTW_DEEPSEEK_API_KEY，保存后重启应用",
+                "尚未配置 DeepSeek API Key：请在右上角设置里填写你的 Key（只保存在本机）",
             )
         self._api_key = api_key.strip()
         self._base_url = base_url.rstrip("/")
@@ -102,7 +101,7 @@ class DeepSeekClient:
             raise DeepSeekError(DeepSeekError.FAILED, f"生成服务暂时不可用：{exc}") from exc
 
         if response.status_code == 401:
-            raise DeepSeekError(DeepSeekError.AUTH, "DeepSeek API Key 无效，请检查 .env.local")
+            raise DeepSeekError(DeepSeekError.AUTH, "DeepSeek API Key 无效，请在设置里检查后重新填写")
         if response.status_code == 402:
             raise DeepSeekError(DeepSeekError.QUOTA, "DeepSeek 账户余额不足")
         if response.status_code == 429:
@@ -129,9 +128,50 @@ class DeepSeekClient:
         )
 
 
-def client_from_settings() -> DeepSeekClient:
+def client_from_settings(api_key: str = "") -> DeepSeekClient:
     return DeepSeekClient(
-        settings.deepseek_api_key,
+        api_key or settings.deepseek_api_key,
         base_url=settings.deepseek_base_url,
         model=settings.deepseek_model,
     )
+
+
+def check_api_key(api_key: str, *, base_url: str, timeout: float = 15.0) -> tuple[bool, str]:
+    """校验一个 Key 能不能用，并尽量报出余额。
+
+    先试 `/user/balance`（官方接口，能顺带拿到余额）；有些兼容网关没有这个端点，
+    就退回 `GET /models`——它只验证鉴权，不消耗额度。
+    """
+
+    key = (api_key or "").strip()
+    if not key:
+        return False, "Key 为空"
+    headers = {"Authorization": f"Bearer {key}"}
+    base = base_url.rstrip("/")
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            balance = client.get(f"{base}/user/balance", headers=headers)
+            if balance.status_code == 200:
+                try:
+                    payload = balance.json()
+                except ValueError:
+                    return True, "Key 有效"
+                infos = payload.get("balance_infos") if isinstance(payload, dict) else None
+                if isinstance(infos, list) and infos:
+                    info = infos[0]
+                    total = info.get("total_balance")
+                    currency = info.get("currency", "")
+                    return True, f"Key 有效 · 余额 {total} {currency}".strip()
+                return True, "Key 有效"
+            if balance.status_code == 401:
+                return False, "Key 无效：接口返回 401（Key 不对，或它不是这个接口的 Key）"
+            models = client.get(f"{base}/models", headers=headers)
+            if models.status_code == 200:
+                return True, "Key 有效"
+            if models.status_code == 401:
+                return False, "Key 无效：接口返回 401"
+            return False, f"无法确认：接口返回 {models.status_code}"
+    except httpx.TimeoutException:
+        return False, "校验超时：连不上接口，请检查网络"
+    except httpx.HTTPError as exc:
+        return False, f"校验失败：{exc}"

@@ -21,7 +21,7 @@ def default_data_dir() -> Path:
 
 
 class Settings(BaseSettings):
-    app_name: str = "文案工作台"
+    app_name: str = "VidSpoiler"
     app_version: str = "0.1.5"
     data_dir: Path = default_data_dir()
     worker_enabled: bool = True

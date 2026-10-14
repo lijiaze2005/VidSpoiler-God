@@ -213,8 +213,18 @@ export interface AppSettings {
   storage_path: string
   /** 兜底解析接口的 API Key 是否已配置；明文只写不读，后端不会回传。 */
   fallback_api_key_set: boolean
+  /** 已配置的 Key 长度（仅用于界面黑点占位，不回传明文）。 */
+  fallback_api_key_length: number
   /** 仅提交时使用：写入兜底解析的 API Key（空串表示清除）；读取设置时不会返回。 */
   fallback_api_key?: string
+  /** 保存 DeepSeek Key 时后端顺手做的校验结果（只在这一步返回） */
+  deepseek_key_check?: { ok: boolean; message: string } | null
+  /** DeepSeek（AI 总结）API Key 是否已配置；明文只写不读。 */
+  deepseek_api_key_set: boolean
+  /** 已配置的 Key 长度（仅用于界面黑点占位，不回传明文）。 */
+  deepseek_api_key_length: number
+  /** 仅提交时使用：写入 DeepSeek API Key（空串表示清除）；读取设置时不会返回。 */
+  deepseek_api_key?: string
   /** 启动时自动查一次新版本；关闭后连一次请求都不会发出去。 */
   auto_check_update: boolean
   /** 点过「跳过此版本」记下的版本号，空串表示正常提示。 */
