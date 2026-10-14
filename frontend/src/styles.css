@@ -1665,19 +1665,29 @@ select:focus {
   align-items: center;
 }
 .filter-select select {
-  padding-right: 30px;
+  /* 关掉浏览器原生箭头：下面用 ::after 自己画一个，不关会两个叠出重影 */
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
 }
 .filter-select::after {
   content: '';
   position: absolute;
-  right: 12px;
+  right: 14px;
+  top: 50%;
   width: 7px;
   height: 7px;
+  margin-top: -5px;
   border-right: 1.6px solid var(--text-muted);
   border-bottom: 1.6px solid var(--text-muted);
-  transform: rotate(45deg) translateY(-2px);
+  transform: rotate(45deg);
   pointer-events: none;
+  transition: border-color 160ms ease;
 }
+.filter-select:hover::after {
+  border-color: var(--primary);
+}
+
 .filter-chip {
   display: inline-flex;
   align-items: center;
@@ -2809,21 +2819,53 @@ select:focus {
   color: rgba(255, 255, 255, 0.92);
   text-shadow: 0 2px 16px rgba(0, 0, 0, 0.4);
 }
+/* 首屏的「登录」入口：圆角胶囊 + 暖色渐变 + 轻微上浮，
+   它要落在任意一帧视频画面上，所以靠描边和阴影保证可读性 */
 .login-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 17px 42px;
   font-family: var(--font-serif);
-  font-size: 20px;
-  font-weight: 500;
-  letter-spacing: 0.2em;
-  padding: 16px 56px;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
   color: #fff;
-  background: var(--text);
-  border: 1px solid var(--text);
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(40, 31, 24, 0.94), rgba(66, 47, 33, 0.88));
+  box-shadow:
+    0 12px 32px rgba(10, 6, 3, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(10px);
   cursor: pointer;
-  transition: all 180ms cubic-bezier(0.32, 0.72, 0, 1);
+  transition:
+    transform 200ms cubic-bezier(0.32, 0.72, 0, 1),
+    box-shadow 200ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-color 200ms ease;
+}
+.login-trigger::after {
+  content: '→';
+  font-size: 17px;
+  opacity: 0.85;
+  transition: transform 200ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 .login-trigger:hover {
-  background: var(--primary-hover);
-  border-color: var(--primary-hover);
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow:
+    0 18px 42px rgba(10, 6, 3, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+.login-trigger:hover::after {
+  transform: translateX(4px);
+}
+.login-trigger:active {
+  transform: translateY(0);
+}
+.login-trigger:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.9);
+  outline-offset: 4px;
 }
 .login-card {
   width: 100%;
@@ -2832,9 +2874,11 @@ select:focus {
   gap: 14px;
   padding: 36px;
   border: none;
-  border-radius: 0;
+  /* 与胶囊按钮同一套圆角语言，别一个圆一个方 */
+  border-radius: 22px;
   background: rgba(255, 255, 255, 0.94);
-  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 20px 56px rgba(10, 6, 3, 0.32);
+  backdrop-filter: blur(12px);
 }
 @media (max-width: 760px) {
   .login-brandname {
@@ -3480,15 +3524,26 @@ button.timecode:disabled {
   text-align: center;
 }
 .author-link {
-  display: block;
-  padding: 10px 14px;
-  border-radius: var(--radius);
+  /* 与同一行里的平台徽章同规格：小胶囊、单行截断，别在一行里撑出一块大内边距 */
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
   color: var(--primary);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   font-weight: var(--weight-medium);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color var(--ease), border-color var(--ease);
 }
 .author-link:hover {
   background: var(--primary-soft);
+  border-color: rgba(169, 80, 46, 0.35);
 }
 .author-cell {
   min-width: 0;
