@@ -253,7 +253,7 @@ def test_additive_migration_upgrades_an_existing_jobs_table(monkeypatch, tmp_pat
     with legacy_engine.begin() as connection:
         connection.exec_driver_sql("CREATE TABLE jobs (id VARCHAR(36) PRIMARY KEY)")
         connection.exec_driver_sql("CREATE TABLE documents (id VARCHAR(36) PRIMARY KEY)")
-    monkeypatch.setattr(database_module, "engine", legacy_engine)
+    monkeypatch.setattr(database_module, "current_engine", lambda: legacy_engine)
 
     database_module._add_missing_columns()
 
@@ -367,7 +367,7 @@ def test_document_origin_backfill_marks_preexisting_batch_documents(
             "INSERT INTO jobs (id, document_id, batch_id) VALUES "
             "('job-1', 'doc-batch', 'batch-1'), ('job-2', 'doc-single', NULL)"
         )
-    monkeypatch.setattr(database_module, "engine", legacy_engine)
+    monkeypatch.setattr(database_module, "current_engine", lambda: legacy_engine)
 
     database_module._add_missing_columns()
     database_module._backfill_document_source_kind()

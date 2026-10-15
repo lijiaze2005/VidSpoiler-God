@@ -7,7 +7,6 @@ import { DocumentPreviewModal } from '../components/DocumentPreviewModal'
 import { SummaryPreviewModal } from '../components/SummaryPreviewModal'
 import { TaskExecution } from '../components/TaskExecution'
 import { api } from '../lib/api'
-import { isOfflineMode } from '../lib/account'
 import { SummaryOptionsPanel } from '../components/SummaryOptionsPanel'
 import { jobDisplayTitle } from '../lib/jobDisplay'
 import { defaultSummaryOptions, loadSummaryCatalog } from '../lib/summaryCatalog'
@@ -81,7 +80,6 @@ export function WorkbenchPage() {
   const [summaryOptions, setSummaryOptions] = useState<SummaryOptions>(() => defaultSummaryOptions(null))
   const [summaryStatus, setSummaryStatus] = useState<SummaryStatus | null>(null)
   const [singleEstimate, setSingleEstimate] = useState<{ total: number; high: number; tokens: number } | null>(null)
-  const offlineView = isOfflineMode()
   // 预估只跟「详细程度」有关；用 ref 拿最新选项，避免在补充要求里打字就触发一轮预检请求
   const optionsRef = useRef(summaryOptions)
   useEffect(() => {
@@ -521,11 +519,6 @@ export function WorkbenchPage() {
         )}
         </div>
         <form onSubmit={submit}>
-          {offlineView && (
-            <p className="batch-preflight issues" role="alert">
-              <TriangleAlert size={15} /> 当前是「只看本机内容」模式：不能提交新任务；要提交请先登录账号。
-            </p>
-          )}
           {captureMode === 'single' ? (
             <>
               <label className="sr-only" htmlFor="source-url">视频链接或分享文案</label>

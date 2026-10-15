@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { api } from './lib/api'
-import { isOfflineMode } from './lib/account'
+import { clearLegacyOfflineMode } from './lib/account'
 import { AppShell } from './components/AppShell'
 import { ConnectorsPage } from './pages/ConnectorsPage'
 import { EditorPage } from './pages/EditorPage'
@@ -22,9 +22,10 @@ const SummaryEditorPage = lazy(() =>
 
 export default function App() {
   const [account, setAccount] = useState<AccountStatus | null>(null)
-  const offline = isOfflineMode()
 
   const loadAccount = useCallback(() => {
+    // 老版本留下的「离线查看」标记清掉：数据现在按账号分空间，不登录什么都看不到
+    clearLegacyOfflineMode()
     api
       .accountStatus()
       .then(setAccount)
@@ -43,8 +44,8 @@ export default function App() {
     )
   }
 
-  // 必须登录才能干活；未登录时只留一个「看本机已有内容」的读口子
-  if (!account.logged_in && !offline) {
+  // 必须登录：数据按账号分空间，没登录就没有任何账号的内容可看
+  if (!account.logged_in) {
     return <LoginPage account={account} onLoggedIn={loadAccount} />
   }
 

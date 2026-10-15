@@ -35,7 +35,10 @@ REQUEST_HEADERS = {
 
 
 def cover_dir() -> Path:
-    return settings.data_dir / COVER_DIR_NAME
+    from app.infrastructure.workspace import workspace_dir
+
+    # 封面跟着账号的数据空间走：换个账号登录，看不到也碰不到别人的封面
+    return workspace_dir() / COVER_DIR_NAME
 
 
 def cover_path(filename: str) -> Path:

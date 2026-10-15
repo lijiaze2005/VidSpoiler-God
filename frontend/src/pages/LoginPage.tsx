@@ -2,7 +2,6 @@ import { LoaderCircle, TriangleAlert } from 'lucide-react'
 import { FormEvent, useRef, useState } from 'react'
 
 import { api } from '../lib/api'
-import { enterOfflineMode } from '../lib/account'
 import type { AccountStatus } from '../types'
 
 // 登录 / 注册：未登录时的第一屏。
@@ -53,11 +52,6 @@ export function LoginPage({ account, onLoggedIn }: Props) {
     } finally {
       setBusy(false)
     }
-  }
-
-  function offline() {
-    enterOfflineMode()
-    window.location.reload()
   }
 
   return (
@@ -180,9 +174,6 @@ export function LoginPage({ account, onLoggedIn }: Props) {
 
             <p className="login-hint">
               忘记密码请联系管理员重置。
-              <button className="link-button" type="button" onClick={offline}>
-                先看看本机已有内容（不能提交新任务）
-              </button>
             </p>
 
             {/* 管理员走的是另一套后台，这里只留一个小入口 */}

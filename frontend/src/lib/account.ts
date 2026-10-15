@@ -1,28 +1,15 @@
 // 登录态相关的本机状态。
-// 「离线查看模式」是给未登录用户留的读口子：能看本机已有内容，但不能提交任务。
+//
+// 这里曾经有「离线查看模式」（未登录也能看本机已有内容）。数据改成按账号分空间
+// 之后它没有意义了：没登录就没有任何账号的数据可看，留着反而会被当成能绕过的口子。
+// 前端只保留一句清理代码，把老用户浏览器里残留的标记抹掉。
 
-export const OFFLINE_KEY = 'vtw:offline-mode'
+const LEGACY_OFFLINE_KEY = 'vtw:offline-mode'
 
-export function isOfflineMode(): boolean {
+export function clearLegacyOfflineMode(): void {
   try {
-    return window.localStorage.getItem(OFFLINE_KEY) === 'yes'
+    window.localStorage.removeItem(LEGACY_OFFLINE_KEY)
   } catch {
-    return false
-  }
-}
-
-export function enterOfflineMode(): void {
-  try {
-    window.localStorage.setItem(OFFLINE_KEY, 'yes')
-  } catch {
-    // 隐私模式下写不了 localStorage：当作仅本次会话有效
-  }
-}
-
-export function leaveOfflineMode(): void {
-  try {
-    window.localStorage.removeItem(OFFLINE_KEY)
-  } catch {
-    // 同上
+    // 隐私模式下读不到 localStorage：忽略
   }
 }

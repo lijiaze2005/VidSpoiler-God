@@ -451,7 +451,7 @@ export function SettingsPage() {
           <div className="settings-heading"><span><HardDrive size={19} /></span><div><h2>本地存储</h2><p>当前版本由工作台统一管理文件位置。</p></div></div>
           <div className="storage-summary">
             <ShieldCheck size={20} />
-            <span><strong>文案和模型都保存在这台电脑上</strong><small>临时音视频默认在处理后清理，模型位置可在「模型管理」查看。</small></span>
+            <span><strong>文案和模型都保存在这台电脑上</strong><small>内容按账号分开存放：换账号登录看不到别人的东西。临时音视频默认在处理后清理。</small></span>
           </div>
           <label className="toggle-row" htmlFor="keep-media">
             <span><strong>保留原始音视频</strong><small>开启后可在编辑页对照收听，但会持续占用磁盘空间。</small></span>

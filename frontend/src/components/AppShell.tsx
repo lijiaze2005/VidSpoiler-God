@@ -10,7 +10,6 @@ import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 
 import { api } from '../lib/api'
-import { leaveOfflineMode } from '../lib/account'
 import type { AccountStatus, UpdateState } from '../types'
 
 const navigation = [
@@ -44,12 +43,10 @@ export function AppShell() {
     } catch {
       // 服务端不可达也要让本机退出登录
     }
-    leaveOfflineMode()
     window.location.reload()
   }
 
   function goLogin() {
-    leaveOfflineMode()
     window.location.reload()
   }
 

@@ -10,6 +10,7 @@ from app.config import settings
 from app.infrastructure.cover_store import cover_path
 from app.infrastructure.database import SessionLocal, init_database
 from app.infrastructure.models import Document, Job
+from app.infrastructure.workspace import workspace_dir
 from app.main import app
 from app.schemas import JobCreate
 
@@ -72,7 +73,7 @@ def test_delete_document_removes_related_job_and_cover(tmp_path, monkeypatch) ->
         session.add(document)
         session.flush()
         job.document_id = document.id
-        cover_dir = settings.data_dir / "covers"
+        cover_dir = workspace_dir() / "covers"
         cover_dir.mkdir(parents=True, exist_ok=True)
         document.cover_file = f"{document.id}.png"
         cover_path(document.cover_file).write_bytes(b"png")

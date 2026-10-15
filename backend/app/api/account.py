@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.infrastructure import account_api
 from app.infrastructure.account_api import AccountApiError
+from app.infrastructure.database import init_database
 from app.infrastructure.account_store import clear_session, read_session, read_token, save_session
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,8 @@ def account_logout() -> dict[str, Any]:
             # 服务端不可达也要让用户能退出本机登录态
             pass
     clear_session()
+    # 退出后回到「没登录」的空空间，顺手也把它的表建好
+    init_database()
     return {"logged_in": False}
 
 
@@ -157,6 +160,8 @@ def account_balance() -> dict[str, Any]:
     """余额：计费阶段才会返回真实数字，现在先明确告诉界面「还没接入」。"""
 
     return {"balance_seconds": None, "note": "计费将在下一阶段接入"}
+
+
 
 
 def _start_session(payload: dict[str, Any]) -> dict[str, Any]:
@@ -170,6 +175,8 @@ def _start_session(payload: dict[str, Any]) -> dict[str, Any]:
         expires_at=payload.get("expires_at"),
         server_base_url=settings.server_base_url,
     )
+    # 换账号就是换数据空间：先把新空间的表建好，后面的请求才不会撞上「没有这张表」
+    init_database()
     return {
         "logged_in": True,
         "phone": user.get("phone", ""),

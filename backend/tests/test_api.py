@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from app.application.services import read_fallback_api_key, read_settings, update_settings
 from app.config import settings
 from app.infrastructure.database import SessionLocal, init_database
+from app.infrastructure.workspace import workspace_dir
 from app.infrastructure.models import AppSetting, Document, Job
 from app.main import app
 from app.schemas import SettingPatch
@@ -152,7 +153,8 @@ def test_document_media_follows_kept_audio(tmp_path, monkeypatch) -> None:
         missing = client.get(f"/api/documents/{document_id}/media")
 
         # 开启「保留原始音视频」后任务目录里会留下转码音轨
-        workspace = data_dir / "work" / job_id
+        # 任务目录跟着账号的数据空间走，用代码里的入口拼，免得下次改动又对不上
+        workspace = workspace_dir() / "work" / job_id
         workspace.mkdir(parents=True, exist_ok=True)
         (workspace / "audio.wav").write_bytes(b"RIFF-test")
 
@@ -199,7 +201,7 @@ def test_document_detail_exposes_source_metadata(tmp_path, monkeypatch) -> None:
         missing_cover = client.get(f"/api/documents/{document_id}/cover")
 
         # 封面落盘并记进文档后，详情标记与图片接口都要跟上
-        covers = data_dir / "covers"
+        covers = workspace_dir() / "covers"
         covers.mkdir(parents=True, exist_ok=True)
         (covers / f"{document_id}.jpg").write_bytes(b"\xff\xd8\xff")
         with SessionLocal() as session:

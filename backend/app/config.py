@@ -77,15 +77,23 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
-        return f"sqlite:///{(self.data_dir / 'workbench.db').as_posix()}"
+        """当前数据空间的库地址（按登录账号变）。"""
+
+        from app.infrastructure.workspace import workspace_dir
+
+        return f"sqlite:///{(workspace_dir() / 'workbench.db').as_posix()}"
 
     @property
     def inbox_dir(self) -> Path:
-        return self.data_dir / "inbox"
+        from app.infrastructure.workspace import workspace_dir
+
+        return workspace_dir() / "inbox"
 
     @property
     def work_dir(self) -> Path:
-        return self.data_dir / "work"
+        from app.infrastructure.workspace import workspace_dir
+
+        return workspace_dir() / "work"
 
     @property
     def models_root(self) -> Path:

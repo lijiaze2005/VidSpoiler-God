@@ -1,10 +1,11 @@
 from collections.abc import Generator
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, TypeDecorator, create_engine, event
+from sqlalchemy import DateTime, Engine, TypeDecorator, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
+from app.infrastructure.workspace import workspace_dir, workspace_key
 
 settings.data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -35,13 +36,6 @@ class UTCDateTime(TypeDecorator[datetime]):
         return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
-engine = create_engine(
-    settings.database_url,
-    connect_args={"check_same_thread": False},
-)
-
-
-@event.listens_for(engine, "connect")
 def configure_sqlite(dbapi_connection, _connection_record) -> None:  # type: ignore[no-untyped-def]
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
@@ -49,7 +43,61 @@ def configure_sqlite(dbapi_connection, _connection_record) -> None:  # type: ign
     cursor.close()
 
 
-SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+# 每个数据空间一个连接池，按需创建
+_engines: dict[str, Engine] = {}
+_sessionmakers: dict[str, sessionmaker[Session]] = {}
+
+
+def engine_for(key: str) -> Engine:
+    """取某个数据空间的引擎；没有就现建（目录一起建出来）。"""
+
+    directory = workspace_dir(key)
+    # 按目录全路径缓存：只按空间名缓存的话，数据目录一变（换盘、测试换临时目录）
+    # 还会拿到旧路径上的连接池，等于读错库
+    cache_key = str(directory)
+    if cache_key in _engines:
+        return _engines[cache_key]
+    directory.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(
+        f"sqlite:///{(directory / 'workbench.db').as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    event.listen(engine, "connect", configure_sqlite)
+    _engines[cache_key] = engine
+    return engine
+
+
+def current_engine() -> Engine:
+    return engine_for(workspace_key())
+
+
+def dispose_engines() -> None:
+    """关掉所有缓存的连接池。
+
+    换数据目录（测试、迁移旧数据）时要先关，否则 Windows 上文件还被占着，搬不动。
+    """
+
+    for engine in _engines.values():
+        engine.dispose()
+    _engines.clear()
+    _sessionmakers.clear()
+
+
+def SessionLocal() -> Session:
+    """当前账号数据空间的会话。
+
+    以前这里是个写死连接的 sessionmaker；现在按「当前登录的账号」现取，
+    调用方的写法没变——切账号就是换一份库。
+    """
+
+    key = workspace_key()
+    cache_key = str(workspace_dir(key))
+    if cache_key not in _sessionmakers:
+        # 和 engine_for 一样按目录全路径做键，避免数据目录换了还拿旧连接
+        _sessionmakers[cache_key] = sessionmaker(
+            bind=engine_for(key), expire_on_commit=False, class_=Session
+        )
+    return _sessionmakers[cache_key]()
 
 
 # SQLite 没有迁移工具：建表之后再补上「后加的列」。只做加法，不改类型、不删列。
@@ -97,7 +145,7 @@ _LATER_INDEXES = (
 
 
 def _add_missing_columns() -> None:
-    with engine.begin() as connection:
+    with current_engine().begin() as connection:
         # 老库或测试里造的模拟库可能还没有后来新增的表；表不存在就跳过，别让 ALTER 报错
         existing_tables = {
             row[0]
@@ -129,7 +177,7 @@ def _backfill_document_source_kind() -> None:
     把批量提取来的文案标成「单条」。幂等：只把名下有批次任务的 single 改成 batch。
     """
 
-    with engine.begin() as connection:
+    with current_engine().begin() as connection:
         connection.exec_driver_sql(
             "UPDATE documents SET source_kind = 'batch' WHERE source_kind = 'single' "
             "AND id IN (SELECT document_id FROM jobs "
@@ -138,9 +186,11 @@ def _backfill_document_source_kind() -> None:
 
 
 def init_database() -> None:
+    """建好当前数据空间：首次进某个账号时现建表，并补上后加的列。"""
+
     from app.infrastructure import models  # noqa: F401
 
-    Base.metadata.create_all(engine)
+    Base.metadata.create_all(current_engine())
     _add_missing_columns()
     _backfill_document_source_kind()
 
