@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.api import account as account_module
 from app.application import worker as worker_module
@@ -157,3 +158,105 @@ def test_finishing_a_job_reports_the_video_length_once(monkeypatch):
         # 再收尾一次：标记已在，不该重复扣
         worker._complete_job(session, job, Path(tempfile.mkdtemp()))
         assert spent == [600.0]
+
+
+def _seed_finished_job(title: str, seconds: float, *, status: str = "completed") -> str:
+    """造一条已结束、但用量还没报上去的任务。"""
+
+    init_database()
+    with SessionLocal() as session:
+        document = Document(
+            title=title,
+            platform="bilibili",
+            source_type="url",
+            source_value=f"https://example.com/{title}",
+            status="draft",
+            duration_seconds=seconds,
+        )
+        session.add(document)
+        session.flush()
+        job = Job(
+            document_id=document.id,
+            source_type="url",
+            source_value=document.source_value,
+            status=status,
+            transcript_source="asr",
+        )
+        session.add(job)
+        session.commit()
+        return job.id
+
+
+def _unreported(job_ids: list[str]) -> list[str]:
+    """这些任务里还有哪些没盖章（只看本用例自己造的，别的用例的数据不算）。"""
+
+    with SessionLocal() as session:
+        return [
+            job_id
+            for job_id in job_ids
+            if (job := session.get(Job, job_id)) is not None and job.usage_reported_at is None
+        ]
+
+
+def test_pending_usage_is_reported_on_the_next_sync_tick(monkeypatch):
+    """当时没报上的用量，等同步再跑时一起补上——一次合并上报，报完就盖章。"""
+
+    spent: list[float] = []
+    monkeypatch.setattr(
+        account_module.account_api,
+        "quota_spend",
+        lambda _token, seconds: spent.append(seconds) or {"allowed": True},
+    )
+    monkeypatch.setattr(entitlement_module, "read_token", lambda: "test-token")
+
+    first = _seed_finished_job("欠账一", 600.0)
+    second = _seed_finished_job("欠账二", 300.0)
+    still_running = _seed_finished_job("还在跑的", 120.0, status="running")
+
+    with SessionLocal() as session:
+        result = entitlement_module.settle_pending_usage(session)
+
+    assert spent == [900.0]
+    assert result["reported"] == 2
+    # 还在跑的那条不算账，留着收尾时再报
+    assert _unreported([first, second, still_running]) == [still_running]
+
+    # 再跑一遍：没有欠账，不再上报
+    with SessionLocal() as session:
+        entitlement_module.settle_pending_usage(session)
+    assert spent == [900.0]
+
+
+def test_failed_report_keeps_the_marker_for_retry(monkeypatch):
+    """服务端不通时不许盖章，否则这笔账就永远丢了。"""
+
+    def boom(_token: str, _seconds: float) -> dict[str, object]:
+        raise AccountApiError("SERVER_UNREACHABLE", "连不上账号服务端")
+
+    monkeypatch.setattr(account_module.account_api, "quota_spend", boom)
+    monkeypatch.setattr(entitlement_module, "read_token", lambda: "test-token")
+    job_id = _seed_finished_job("报不上去的", 240.0)
+
+    with SessionLocal() as session:
+        entitlement_module.settle_pending_usage(session)
+
+    assert _unreported([job_id]) == [job_id]
+
+
+def test_not_logged_in_leaves_everything_pending(monkeypatch):
+    """没登录就别动账：留着等登录后再补。"""
+
+    spent: list[float] = []
+    monkeypatch.setattr(
+        account_module.account_api,
+        "quota_spend",
+        lambda _token, seconds: spent.append(seconds) or {"allowed": True},
+    )
+    monkeypatch.setattr(entitlement_module, "read_token", lambda: None)
+    job_id = _seed_finished_job("登出期间的", 180.0)
+
+    with SessionLocal() as session:
+        entitlement_module.settle_pending_usage(session)
+
+    assert spent == []
+    assert _unreported([job_id]) == [job_id]

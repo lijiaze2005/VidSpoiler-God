@@ -9,6 +9,7 @@ import logging
 import threading
 
 from app.application.sync_service import META_LAST_ERROR, push_once, read_state
+from app.application.entitlement import settle_pending_usage
 from app.infrastructure.account_store import read_token
 from app.infrastructure.database import SessionLocal
 from app.infrastructure.sync_client import SyncError
@@ -64,6 +65,8 @@ class SyncWorker:
             self._interval = IDLE_INTERVAL
             return 0
         with SessionLocal() as session:
+            # 先把欠着的用量补上，再推内容：账目比内容更怕漏
+            settle_pending_usage(session)
             result = push_once(session)
             if not result["pushed"]:
                 # 没有待同步内容时也顺手把错误状态清干净
