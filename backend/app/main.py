@@ -7,7 +7,6 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.api.account import proxy_router as admin_proxy_router
 from app.api.account import router as account_router
 from app.api.credentials import router as credentials_router
 from app.api.models import router as models_router
@@ -84,8 +83,6 @@ app.include_router(updates_router)
 app.include_router(account_router)
 app.include_router(sync_router)
 app.include_router(prompt_templates_router)
-# 后台代理要放在挂载前端静态目录之前，否则会被 "/" 抢先匹配
-app.include_router(admin_proxy_router)
 
 def _find_frontend_dist() -> Path | None:
     """前端静态资源：打包版在资源目录里，开发版在仓库的 frontend/dist。"""

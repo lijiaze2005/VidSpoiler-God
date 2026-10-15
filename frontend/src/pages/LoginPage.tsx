@@ -176,12 +176,6 @@ export function LoginPage({ account, onLoggedIn }: Props) {
               忘记密码请联系管理员重置。
             </p>
 
-            {/* 管理员走的是另一套后台，这里只留一个小入口 */}
-            <p className="login-admin-link">
-              <a href="/admin/" target="_blank" rel="noreferrer">
-                管理员登录
-              </a>
-            </p>
           </form>
         ) : (
           <button type="button" className="login-trigger" onClick={() => setShowLogin(true)}>

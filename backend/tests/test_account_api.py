@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -124,32 +123,8 @@ def test_balance_is_explicitly_not_ready():
     assert "计费" in payload["note"]
 
 
-def test_admin_proxy_forwards_to_server(monkeypatch):
-    seen: dict[str, str] = {}
+def test_the_user_app_has_no_admin_entry():
+    """用户端不再转发后台：管理后台是另一个应用，直连账号服务端。"""
 
-    async def fake_request(method, url, *, body, headers):
-        seen["method"] = method
-        seen["url"] = url
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/html; charset=utf-8", "set-cookie": "sessionid=abc; Path=/"},
-            content=b"<html>Django admin</html>",
-        )
-
-    monkeypatch.setattr(account_module, "_upstream_request", fake_request)
-    response = client.get("/admin/login/?next=/admin/")
-    assert response.status_code == 200
-    assert "Django admin" in response.text
-    assert seen["url"].startswith(settings.server_base_url.rstrip("/") + "/admin/login/")
-    assert "next=" in seen["url"]
-    assert "sessionid=abc" in response.headers["set-cookie"]
-
-
-def test_admin_proxy_reports_unreachable_server(monkeypatch):
-    async def fake_request(method, url, *, body, headers):
-        raise httpx.ConnectError("connection refused")
-
-    monkeypatch.setattr(account_module, "_upstream_request", fake_request)
-    response = client.get("/admin/")
-    assert response.status_code == 503
-    assert "连不上账号服务端" in response.json()["detail"]
+    assert client.get("/admin/").status_code == 404
+    assert client.get("/static/admin/css/base.css").status_code == 404

@@ -1,7 +1,7 @@
-"""账号相关接口，以及把服务端后台页面代理到本机应用下。
+"""账号相关接口：登录、注册、额度、退出。
 
-这样用户只需要记一个地址：登录/注册/账号信息都在本机应用上，
-`/admin/` 也在这里（转发到账号服务端），不必再打开 8000 那个端口。
+用户端只认本机应用这一个地址；管理后台是**另一个应用**，直连账号服务端访问，
+本机应用不再转发 `/admin`，用户端也就没有任何通往后台的入口。
 """
 
 from __future__ import annotations
@@ -9,9 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-import httpx
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -23,16 +21,6 @@ from app.infrastructure.account_store import clear_session, read_session, read_t
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/account", tags=["account"])
-
-PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
-# 这些头由本机应用自己算，不能照抄上游的
-SKIP_UPSTREAM_HEADERS = {
-    "content-length",
-    "transfer-encoding",
-    "content-encoding",
-    "connection",
-    "keep-alive",
-}
 
 
 class RegisterPayload(BaseModel):
@@ -202,57 +190,3 @@ class _translate_errors:
         return False
 
 
-# 管理后台：把服务端的 /admin 与 /static 转发过来，用户只认 8765 这一个地址
-proxy_router = APIRouter(tags=["admin-proxy"], include_in_schema=False)
-
-
-@proxy_router.api_route("/admin", methods=PROXY_METHODS)
-@proxy_router.api_route("/admin/{path:path}", methods=PROXY_METHODS)
-async def proxy_admin(request: Request, path: str = "") -> Response:
-    target = f"/admin/{path}" if path else "/admin/"
-    return await _forward(request, target)
-
-
-@proxy_router.api_route("/static/{path:path}", methods=PROXY_METHODS)
-async def proxy_static(request: Request, path: str) -> Response:
-    # Django 后台的样式与脚本在 /static/admin/... 下
-    return await _forward(request, f"/static/{path}")
-
-
-async def _forward(request: Request, target: str) -> Response:
-    url = settings.server_base_url.rstrip("/") + target
-    if request.url.query:
-        url = f"{url}?{request.url.query}"
-    headers = {
-        name: value
-        for name, value in request.headers.items()
-        if name.lower() in {"cookie", "content-type", "accept", "accept-language", "user-agent"}
-    }
-    body = await request.body()
-    try:
-        upstream = await _upstream_request(
-            request.method, url, body=body, headers=headers
-        )
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=account_api.UNREACHABLE_MESSAGE.format(base=settings.server_base_url),
-        ) from exc
-
-    response = Response(content=upstream.content, status_code=upstream.status_code)
-    response.raw_headers = [
-        (b"content-length", str(len(upstream.content)).encode()),
-        *[
-            (name.lower().encode(), value.encode())
-            for name, value in upstream.headers.multi_items()
-            if name.lower() not in SKIP_UPSTREAM_HEADERS
-        ],
-    ]
-    return response
-
-
-async def _upstream_request(
-    method: str, url: str, *, body: bytes, headers: dict[str, str]
-) -> httpx.Response:
-    async with httpx.AsyncClient(timeout=settings.server_timeout_seconds) as client:
-        return await client.request(method, url, content=body or None, headers=headers)
