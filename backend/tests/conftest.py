@@ -46,3 +46,24 @@ def stub_logged_in_account(monkeypatch):
     from app.api import account as account_module
 
     monkeypatch.setattr(account_module, "read_token", lambda: "test-token")
+
+
+@pytest.fixture(autouse=True)
+def stub_open_quota(monkeypatch):
+    """测试默认视为「额度充足」：付费门本身由 tests/test_quota_gate.py 覆盖。
+
+    没有这道桩，每个提交任务的用例都会真的去连账号服务端。
+    """
+
+    from app.api import account as account_module
+
+    monkeypatch.setattr(
+        account_module.account_api,
+        "quota_check",
+        lambda *_args, **_kwargs: {"allowed": True, "reason": "", "mode": "unlimited"},
+    )
+    monkeypatch.setattr(
+        account_module.account_api,
+        "quota_spend",
+        lambda *_args, **_kwargs: {"allowed": True},
+    )

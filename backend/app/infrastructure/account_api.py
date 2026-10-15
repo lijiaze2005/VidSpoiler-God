@@ -85,6 +85,29 @@ def me(token: str) -> dict[str, Any]:
     return _call("GET", "/api/v1/auth/me", token=token)
 
 
+def quota(token: str) -> dict[str, Any]:
+    """这个账号的额度状态（付费门先按额度模拟）。"""
+
+    return _call("GET", "/api/v1/auth/quota", token=token)
+
+
+def quota_check(token: str, estimated_seconds: float = 0.0) -> dict[str, Any]:
+    """转写前问服务端能不能跑；按预计时长拦。"""
+
+    return _call(
+        "POST",
+        "/api/v1/auth/quota/check",
+        json={"estimated_seconds": estimated_seconds},
+        token=token,
+    )
+
+
+def quota_spend(token: str, seconds: float) -> dict[str, Any]:
+    """跑完把实际时长报上去结算。"""
+
+    return _call("POST", "/api/v1/auth/quota/spend", json={"seconds": seconds}, token=token)
+
+
 def logout(token: str) -> None:
     _call("POST", "/api/v1/auth/logout", token=token)
 

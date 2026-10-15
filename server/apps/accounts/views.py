@@ -13,6 +13,8 @@ from .models import User
 from .serializers import (
     LoginSerializer,
     PasswordChangeSerializer,
+    QuotaCheckSerializer,
+    QuotaSpendSerializer,
     RegisterSerializer,
     session_payload,
 )
@@ -115,4 +117,56 @@ class PasswordChangeView(APIView):
 
 def _device_label(request: Request) -> str:
     return request.headers.get("User-Agent", "")[:80]
+
+
+def _quota_payload(user: User) -> dict[str, object]:
+    """额度状态：本机应用拿它显示，也拿它决定要不要拦在提交前。"""
+
+    allowed, reason = user.can_transcribe(1)
+    return {
+        "mode": user.effective_mode,
+        "allowed": allowed,
+        "reason": reason,
+        "remaining_minutes": user.remaining_minutes,
+        "quota_minutes": user.quota_minutes,
+        "used_minutes": round(user.used_minutes, 3),
+    }
+
+
+class QuotaView(APIView):
+    """我的额度状态。"""
+
+    permission_classes: ClassVar[list[type]] = [IsAuthenticated]
+
+    def get(self, request: Request) -> Response:
+        return Response(_quota_payload(request.user))  # type: ignore[arg-type]
+
+
+class QuotaCheckView(APIView):
+    """转写前问一句能不能跑：按预计时长拦，跑完再按实际时长结算。"""
+
+    permission_classes: ClassVar[list[type]] = [IsAuthenticated]
+
+    def post(self, request: Request) -> Response:
+        serializer = QuotaCheckSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user: User = request.user  # type: ignore[assignment]
+        allowed, reason = user.can_transcribe(serializer.validated_data["estimated_seconds"])
+        return Response({**_quota_payload(user), "allowed": allowed, "reason": reason})
+
+
+class QuotaSpendView(APIView):
+    """跑完结算实际用量；用超了也照实记，剩余额度由 remaining_minutes 兜底。"""
+
+    permission_classes: ClassVar[list[type]] = [IsAuthenticated]
+
+    def post(self, request: Request) -> Response:
+        serializer = QuotaSpendSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user: User = request.user  # type: ignore[assignment]
+        user.used_minutes = round(
+            user.used_minutes + serializer.validated_data["seconds"] / 60, 3
+        )
+        user.save(update_fields=["used_minutes"])
+        return Response(_quota_payload(user))
 

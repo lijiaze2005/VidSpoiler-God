@@ -17,6 +17,7 @@ from app.application.services import (
     safe_unlink_upload,
 )
 from app.application.summarization import SummaryRequest, generate_summary, save_summary
+from app.application.entitlement import settle_usage
 from app.application.summary_text import transcript_with_timecodes
 from app.config import settings
 from app.domain import (
@@ -42,7 +43,7 @@ from app.infrastructure.deepseek import DeepSeekError, client_from_settings
 from app.infrastructure.media import MediaToolError, convert_to_wav, probe_media
 from app.infrastructure.model_catalog import require_spec
 from app.infrastructure.model_store import ensure_engine_ready, ensure_model_ready
-from app.infrastructure.models import Document, Job, JobBatch, TranscriptSegment
+from app.infrastructure.models import Document, Job, JobBatch, TranscriptSegment, utcnow
 from app.infrastructure.platform_media import (
     PlatformError,
     download_audio_source,
@@ -345,6 +346,13 @@ class LocalWorker:
             job.message = f"已用「{job.model_name}」识别完成，总结文档已生成"
         else:
             job.message = "文案与总结文档已生成"
+        # 付费门结算：按这条视频的实际时长记账，只记一次；
+        # 报不上（服务端不通）就把标记留着，等下次补报
+        if job.usage_reported_at is None:
+            document = session.get(Document, job.document_id) if job.document_id else None
+            seconds = float(document.duration_seconds or 0.0) if document else 0.0
+            if settle_usage(seconds):
+                job.usage_reported_at = utcnow()
         session.commit()
 
         keep_media = bool(read_settings(session)["keep_media"])

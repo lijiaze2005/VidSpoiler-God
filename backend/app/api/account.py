@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import httpx
@@ -17,6 +18,8 @@ from app.config import settings
 from app.infrastructure import account_api
 from app.infrastructure.account_api import AccountApiError
 from app.infrastructure.account_store import clear_session, read_session, read_token, save_session
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/account", tags=["account"])
 
@@ -87,6 +90,32 @@ def require_login() -> str:
     if not token:
         raise HTTPException(status_code=401, detail="请先登录账号，再提交任务")
     return token
+
+
+# 没开通额度的账号，提示要说到点子上：是「没开通」而不是「出错了」
+QUOTA_MISSING = "这个账号还没开通转写额度，请联系管理员开通"
+
+
+def require_quota(estimated_seconds: float = 0.0) -> dict[str, Any]:
+    """转写前的付费门（先按额度模拟）。
+
+    门立在这里、不在界面上：本机所有消耗算力的入口都得过这一关，和本机有没有
+    文件无关。服务端说了算，封号、未开通、额度用尽三种情况都会在这一步被挡住。
+    """
+
+    token = require_login()
+    try:
+        status = account_api.quota_check(token, estimated_seconds)
+    except AccountApiError as exc:
+        code = 503 if exc.code == "SERVER_UNREACHABLE" else 401
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    if not status.get("allowed"):
+        raise HTTPException(
+            status_code=402, detail=str(status.get("reason") or QUOTA_MISSING)
+        )
+    return status
+
+
 
 
 @router.post("/register")

@@ -53,6 +53,18 @@ class LoginSerializer(serializers.Serializer):
         return _clean_phone(value)
 
 
+class QuotaCheckSerializer(serializers.Serializer):
+    """转写前的额度检查：带上这段视频的预计时长。"""
+
+    estimated_seconds = serializers.FloatField(min_value=0, max_value=60 * 60 * 100)
+
+
+class QuotaSpendSerializer(serializers.Serializer):
+    """跑完结算：这次实际处理的时长。"""
+
+    seconds = serializers.FloatField(min_value=0, max_value=60 * 60 * 100)
+
+
 class PasswordChangeSerializer(serializers.Serializer):
     old_password = serializers.CharField(max_length=128, write_only=True)
     new_password = serializers.CharField(min_length=8, max_length=128, write_only=True)

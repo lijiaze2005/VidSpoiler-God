@@ -1,4 +1,4 @@
-"""管理员后台：封禁、重置密码、看凭证、吊销凭证。"""
+"""管理员后台：额度（转写门）、封禁、重置密码、看凭证、吊销凭证。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from django.http import HttpRequest
 from django.utils import timezone
 
 from .forms import UserChangeForm, UserCreationForm
-from .models import AuthToken, User
+from .models import AuthToken, QuotaMode, User
 from .tokens import revoke_all
 
 
@@ -19,20 +19,62 @@ class UserAdmin(admin.ModelAdmin):
     form = UserChangeForm
     add_form = UserCreationForm
     ordering = ("-date_joined",)
-    list_display = ("phone", "nickname", "is_active", "is_staff", "date_joined", "last_login")
-    list_filter = ("is_active", "is_staff")
+    list_display = (
+        "phone",
+        "nickname",
+        "is_active",
+        "is_staff",
+        "quota_state",
+        "date_joined",
+        "last_login",
+    )
+    list_filter = ("is_active", "is_staff", "quota_mode")
     search_fields = ("phone", "nickname")
     readonly_fields = ("last_login", "date_joined")
     fieldsets = (
         (None, {"fields": ("phone", "password")}),
         ("资料", {"fields": ("nickname",)}),
         ("权限", {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")}),
+        # 付费门：按账号开额度（有限/无限）。未开放就转写不了，和管理员后台的封禁是两件事。
+        ("额度（转写门）", {"fields": ("quota_mode", "quota_minutes", "used_minutes")}),
         ("时间", {"fields": ("last_login", "date_joined")}),
     )
     add_fieldsets = (
         (None, {"classes": ("wide",), "fields": ("phone", "nickname", "password1", "password2")}),
     )
-    actions = ("ban_users", "unban_users", "reset_password", "revoke_tokens")
+    actions = (
+        "open_unlimited",
+        "close_quota",
+        "reset_usage",
+        "ban_users",
+        "unban_users",
+        "reset_password",
+        "revoke_tokens",
+    )
+
+    @admin.display(description="额度")
+    def quota_state(self, user: User) -> str:
+        if user.unlimited:
+            return "无限开放" if user.quota_mode == QuotaMode.UNLIMITED else "无限（管理员）"
+        if user.quota_mode == QuotaMode.LIMITED:
+            left = user.remaining_minutes or 0.0
+            return f"剩 {left:.1f} / {user.quota_minutes} 分钟"
+        return "未开放"
+
+    @admin.action(description="开通：无限开放")
+    def open_unlimited(self, request: HttpRequest, queryset: QuerySet[User]) -> None:
+        count = queryset.update(quota_mode=QuotaMode.UNLIMITED)
+        self.message_user(request, f"已把 {count} 个账号设为无限开放")
+
+    @admin.action(description="关闭：改回未开放（不能转写）")
+    def close_quota(self, request: HttpRequest, queryset: QuerySet[User]) -> None:
+        count = queryset.update(quota_mode=QuotaMode.NONE)
+        self.message_user(request, f"已关闭 {count} 个账号的额度")
+
+    @admin.action(description="清零已用时长（额度重新可用）")
+    def reset_usage(self, request: HttpRequest, queryset: QuerySet[User]) -> None:
+        count = queryset.update(used_minutes=0.0)
+        self.message_user(request, f"已把 {count} 个账号的已用时长清零")
 
     @admin.action(description="封禁选中账号（同时吊销登录凭证）")
     def ban_users(self, request: HttpRequest, queryset: QuerySet[User]) -> None:

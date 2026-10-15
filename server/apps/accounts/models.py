@@ -45,6 +45,14 @@ class UserManager(BaseUserManager["User"]):
         return self._create_user(phone, password, **extra)
 
 
+class QuotaMode(models.TextChoices):
+    """账号的开放方式：付费门先按额度模拟，以后接支付时只换来源，不改这套口径。"""
+
+    NONE = "none", "未开放"
+    LIMITED = "limited", "有限开放"
+    UNLIMITED = "unlimited", "无限开放"
+
+
 class User(AbstractBaseUser, PermissionsMixin):
     phone = models.CharField(
         "手机号", max_length=11, unique=True, validators=[phone_validator]
@@ -53,6 +61,12 @@ class User(AbstractBaseUser, PermissionsMixin):
     is_active = models.BooleanField("启用", default=True)
     is_staff = models.BooleanField("可登录后台", default=False)
     date_joined = models.DateTimeField("注册时间", default=timezone.now)
+    # 付费门：按账号发额度（不是按设备）。新账号默认未开放，由管理员在后台开。
+    quota_mode = models.CharField(
+        "开放方式", max_length=16, choices=QuotaMode.choices, default=QuotaMode.NONE
+    )
+    quota_minutes = models.PositiveIntegerField("额度（分钟）", default=0)
+    used_minutes = models.FloatField("已用（分钟）", default=0.0)
 
     objects = UserManager()
 
@@ -65,6 +79,41 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self) -> str:
         return self.nickname or self.phone
+
+    @property
+    def unlimited(self) -> bool:
+        """无限开放的账号；管理员账号一律放行——不然升级完你自己先被门关在外面。"""
+
+        return self.is_staff or self.is_superuser or self.quota_mode == QuotaMode.UNLIMITED
+
+    @property
+    def remaining_minutes(self) -> float | None:
+        """剩余分钟；None 表示没有上限。"""
+
+        if self.unlimited:
+            return None
+        if self.quota_mode != QuotaMode.LIMITED:
+            return 0.0
+        return max(self.quota_minutes - self.used_minutes, 0.0)
+
+    @property
+    def effective_mode(self) -> str:
+        """对外报的口径：管理员的 none 也按 unlimited 说，免得界面自相矛盾。"""
+
+        return QuotaMode.UNLIMITED if self.unlimited else self.quota_mode
+
+    def can_transcribe(self, estimated_seconds: float) -> tuple[bool, str]:
+        """能不能跑这次转写。先按预计时长拦，跑完再按实际时长结算。"""
+
+        if self.unlimited:
+            return True, ""
+        if self.quota_mode != QuotaMode.LIMITED:
+            return False, "这个账号还没开通转写额度，请联系管理员开通"
+        needed = estimated_seconds / 60
+        left = self.remaining_minutes or 0.0
+        if left < needed:
+            return False, f"额度不够：这次预计要 {needed:.1f} 分钟，还剩 {left:.1f} 分钟"
+        return True, ""
 
 
 class AuthToken(models.Model):

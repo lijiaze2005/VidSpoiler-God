@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from app.api.account import require_login
+from app.api.account import require_quota
 from app.application.estimate import EstimateBook, estimate_summary_tokens
 from app.application.exporters import export_document, export_document_file, export_summary
 from app.application.pagination import (
@@ -162,11 +162,29 @@ def health() -> dict[str, str]:
     return {"status": "ok", "name": settings.app_name, "version": settings.app_version}
 
 
+def _document_seconds(document: Document | None) -> float:
+    """付费门里的预计时长：能拿到视频时长就用它，拿不到就按 0 只查账号状态。"""
+
+    if document is None:
+        return 0.0
+    return float(document.duration_seconds or 0.0)
+
+
+def _failed_batch_seconds(batch: JobBatch) -> float:
+    """重跑一个批次的失败项：只把将要重跑的那几条时长加起来。"""
+
+    return sum(
+        _document_seconds(job.document)
+        for job in batch.jobs
+        if job.status == "failed"
+    )
+
+
 @router.post("/jobs", response_model=JobRead, status_code=status.HTTP_201_CREATED)
 def enqueue_job(payload: JobCreate, session: SessionDep) -> Job:
     if payload.source_type == "file":
         raise HTTPException(status_code=400, detail="本地文件必须通过文件选择器导入")
-    require_login()
+    require_quota()
     ensure_summary_ready(session)
     payload.model_id = validated_model_id(payload.model_id)
     return create_job(session, payload)
@@ -200,7 +218,7 @@ def preflight_batch(payload: JobBatchPreflightRequest, session: SessionDep) -> J
     status_code=status.HTTP_201_CREATED,
 )
 def enqueue_job_batch(payload: JobBatchCreate, session: SessionDep) -> JobBatchDetailRead:
-    require_login()
+    require_quota()
     ensure_summary_ready(session)
     payload.model_id = validated_model_id(payload.model_id)
     try:
@@ -279,8 +297,11 @@ def cancel_batch(batch_id: str, session: SessionDep) -> JobBatchDetailRead:
     status_code=status.HTTP_201_CREATED,
 )
 def retry_failed_batch(batch_id: str, session: SessionDep) -> JobBatchDetailRead:
+    # 重跑也是一次消耗：登录门 + 额度门都得过（这条以前漏了登录门）
+    batch = _job_batch_or_404(session, batch_id)
+    require_quota(_failed_batch_seconds(batch))
     try:
-        batch = retry_failed_job_batch(session, _job_batch_or_404(session, batch_id))
+        batch = retry_failed_job_batch(session, batch)
     except JobBatchControlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return serialize_job_batch(batch, include_jobs=True)
@@ -296,7 +317,7 @@ async def upload_job(
     summary_options: Annotated[str | None, Form()] = None,
 ) -> Job:
     original_name = file.filename or "media"
-    require_login()
+    require_quota()
     ensure_summary_ready(session)
     try:
         options_payload = (
@@ -381,6 +402,8 @@ def retry_failed_job(job_id: str, session: SessionDep) -> Job:
         raise HTTPException(status_code=400, detail="批次子任务请在所属批次中统一重试")
     if job.status not in TERMINAL_JOB_STATUSES:
         raise HTTPException(status_code=400, detail="任务还在进行中，不需要重试")
+    # 重跑等于再消耗一次：这条以前没挂登录门，现在连额度门一起补上
+    require_quota(_document_seconds(job.document))
     try:
         return retry_job(session, job)
     except JobRetryError as exc:
@@ -923,11 +946,12 @@ def summary_status(session: SessionDep) -> SummaryStatusRead:
 def retry_summary(job_id: str, session: SessionDep) -> Job:
     """只重跑总结阶段：文案已经在库里，不重新下载、也不重新识别。"""
 
-    require_login()
-    ensure_summary_ready(session)
     job = session.get(Job, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="任务不存在")
+    # 先把要处理的那条找出来，才能按它的时长过额度门
+    require_quota(_document_seconds(job.document))
+    ensure_summary_ready(session)
     if not job.document_id:
         raise HTTPException(status_code=400, detail="这条任务还没有文案，无法只重试总结")
     job.status = JobStatus.QUEUED.value
@@ -1053,12 +1077,13 @@ def regenerate_summary(
 ) -> Job:
     """换一套选项重新生成：产出新文档，旧稿保留，便于对照。"""
 
-    require_login()
-    ensure_summary_ready(session)
     summary = _summary_or_404(session, summary_id)
     document = session.get(Document, summary.document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="来源文案不存在")
+    # 重新生成也是一次消耗：按这条视频的时长过额度门
+    require_quota(_document_seconds(document))
+    ensure_summary_ready(session)
     job = Job(
         document_id=document.id,
         platform=document.platform,

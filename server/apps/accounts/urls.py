@@ -7,6 +7,9 @@ from .views import (
     LogoutView,
     MeView,
     PasswordChangeView,
+    QuotaCheckView,
+    QuotaSpendView,
+    QuotaView,
     RegisterView,
 )
 
@@ -16,5 +19,9 @@ urlpatterns = [
     path("logout", LogoutView.as_view(), name="logout"),
     path("me", MeView.as_view(), name="me"),
     path("password", PasswordChangeView.as_view(), name="password"),
+    # 付费门（先按额度模拟）：查状态、转写前检查、跑完结算
+    path("quota", QuotaView.as_view(), name="quota"),
+    path("quota/check", QuotaCheckView.as_view(), name="quota-check"),
+    path("quota/spend", QuotaSpendView.as_view(), name="quota-spend"),
 ]
 

@@ -66,6 +66,8 @@ _LATER_COLUMNS: dict[str, dict[str, str]] = {
         "summary_options": "TEXT",
         "summary_document_id": "VARCHAR(36)",
         "stage_timings": "TEXT",
+        # 付费门：这次用量有没有报给服务端（空 = 还没报）
+        "usage_reported_at": "DATETIME",
     },
     # 来源作品的元信息：作者、作品介绍、封面图文件名（封面存在数据目录的 covers/ 下）
     "documents": {

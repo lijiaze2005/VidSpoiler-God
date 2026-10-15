@@ -145,6 +145,8 @@ class Job(Base):
     summary_document_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # 各阶段实测耗时（JSON），供预估自我校准
     stage_timings: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 付费门结算：这次用量报给服务端的时间；为空表示还没报（也用来做只报一次的标记）
+    usage_reported_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
 
