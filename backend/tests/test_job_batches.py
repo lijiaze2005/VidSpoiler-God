@@ -3,6 +3,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, delete, inspect, update
 
+from app.api import account as account_module
 from app.application import services
 from app.application.services import (
     cancel_job_batch,
@@ -71,6 +72,24 @@ def make_batch(session, status: str, marker: str) -> str:
         raise AssertionError(f"用例没准备「{status}」的子任务摆法")
     session.commit()
     return batch.id
+
+
+def test_resume_and_retry_batch_summary_require_active_account(monkeypatch):
+    init_database()
+    with SessionLocal() as session:
+        batch_id = make_batch(session, "queued", "gate")
+    monkeypatch.setattr(
+        account_module.account_api,
+        "quota_check",
+        lambda *_args, **_kwargs: {"allowed": False, "reason": "账号已被停用"},
+    )
+
+    with TestClient(app) as client:
+        resume = client.post(f"/api/job-batches/{batch_id}/resume")
+        retry = client.post(f"/api/job-batches/{batch_id}/retry-summary")
+
+    assert resume.status_code == 402
+    assert retry.status_code == 402
 
 
 def test_batch_preflight_marks_duplicate_and_unsupported_lines() -> None:

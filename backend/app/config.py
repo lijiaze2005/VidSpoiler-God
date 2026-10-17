@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     app_version: str = "0.1.5"
     data_dir: Path = default_data_dir()
     worker_enabled: bool = True
+    # 运行中反复确认账号是否仍启用；测试里关掉，避免每次模型调用都打 Supabase
+    account_gate_enabled: bool = True
     upload_max_mb: int = 4096
     # 模型安装目录。留空时使用 data_dir/models。
     models_dir: Path | None = None

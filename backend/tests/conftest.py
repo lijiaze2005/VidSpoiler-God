@@ -6,6 +6,7 @@ import pytest
 # 必须在测试模块导入 app 之前设置，避免测试任务写入用户的正式本地数据库。
 os.environ["VTW_DATA_DIR"] = tempfile.mkdtemp(prefix="vtw-tests-")
 os.environ["VTW_WORKER_ENABLED"] = "false"
+os.environ["VTW_ACCOUNT_GATE_ENABLED"] = "0"
 # 提交入口会检查「有没有配 Key」；这里给个假 Key，真实调用一律被下面的假 provider 挡住
 os.environ["VTW_DEEPSEEK_API_KEY"] = "sk-test"
 

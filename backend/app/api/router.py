@@ -341,6 +341,7 @@ def pause_batch(batch_id: str, session: SessionDep) -> JobBatchDetailRead:
 
 @router.post("/job-batches/{batch_id}/resume", response_model=JobBatchDetailRead)
 def resume_batch(batch_id: str, session: SessionDep) -> JobBatchDetailRead:
+    require_quota()
     try:
         batch = resume_job_batch(session, _job_batch_or_404(session, batch_id))
     except JobBatchControlError as exc:
@@ -381,6 +382,7 @@ def retry_failed_batch(batch_id: str, session: SessionDep) -> JobBatchDetailRead
 def retry_batch_summary_endpoint(batch_id: str, session: SessionDep) -> JobBatchDetailRead:
     """合并总结失败后只重跑这一步：文案都已经在库里，不会再下载识别一遍。"""
 
+    require_quota()
     batch = _job_batch_or_404(session, batch_id)
     try:
         batch = retry_batch_summary(session, batch)

@@ -17,7 +17,13 @@ from app.domain.model import (
 from app.domain.provider import ProviderSpec
 from app.domain.transcript import MediaInfo, TranscriptChunk
 
+
+class AccountBlocked(RuntimeError):
+    """账号已停用，或无法确认账号状态。"""
+
+
 __all__ = [
+    "AccountBlocked",
     "EngineUnavailableError",
     "InstallProgress",
     "JobStage",

@@ -41,6 +41,7 @@ from app.application.token_usage import TokenUsageTracker, TrackingProvider
 from app.application.visual_evidence import collect_visual_evidence
 from app.config import settings
 from app.domain import (
+    AccountBlocked,
     EngineUnavailableError,
     JobStage,
     JobStatus,
@@ -49,7 +50,15 @@ from app.domain import (
     TranscriptChunk,
 )
 from app.domain.summary_options import SummaryOptions, parse_summary_options
-from app.infrastructure import fallback_api, platform_media, transcriber, whisper_engine
+from app.infrastructure import (
+    account_api,
+    fallback_api,
+    platform_media,
+    transcriber,
+    whisper_engine,
+)
+from app.infrastructure.account_api import AccountApiError
+from app.infrastructure.account_store import read_token
 from app.infrastructure.bilibili import fetch_platform_subtitles
 from app.infrastructure.browser_login import (
     BrowserLoginError,
@@ -110,10 +119,73 @@ def build_summary_client(session: Session | None = None):
     )
 
 
-def build_tracked_summary_client(session: Session, usage: TokenUsageTracker):
+_GATE_CHECKED_AT: dict[str, float] = {}
+_GATE_INTERVAL_SECONDS = 10.0
+
+
+def ensure_account_active(key: str, *, force: bool = False) -> None:
+    """运行中的任务也要重新确认账号状态；每 10 秒最多查一次 Supabase。"""
+
+    if not settings.account_gate_enabled:
+        return
+    now = time.monotonic()
+    last = _GATE_CHECKED_AT.get(key, 0.0)
+    if not force and now - last < _GATE_INTERVAL_SECONDS:
+        return
+    _GATE_CHECKED_AT[key] = now
+    token = read_token()
+    if not token:
+        raise AccountBlocked("登录已失效，请重新登录")
+    try:
+        status = account_api.quota_check(token, 0)
+    except AccountApiError as exc:
+        raise AccountBlocked(f"无法确认账号状态：{exc}") from exc
+    if not status.get("allowed"):
+        raise AccountBlocked(str(status.get("reason") or "账号已被停用"))
+
+
+class AccountGateProvider:
+    """在每次模型调用前检查账号；被停用后不再继续调用大模型。"""
+
+    def __init__(self, inner, key: str) -> None:
+        self._inner = inner
+        self._key = key
+
+    def complete(
+        self, system: str, user: str, *, max_tokens: int, temperature: float = 0.3
+    ):
+        ensure_account_active(self._key)
+        return self._inner.complete(
+            system,
+            user,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+
+    def complete_once(
+        self, system: str, user: str, *, max_tokens: int, temperature: float = 0.3
+    ):
+        ensure_account_active(self._key)
+        return self._inner.complete_once(
+            system,
+            user,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+
+
+def build_tracked_summary_client(
+    session: Session,
+    usage: TokenUsageTracker,
+    *,
+    guard_key: str | None = None,
+):
     """给总结链路套一层用量累计；所有模型调用共用同一个 tracker。"""
 
-    return TrackingProvider(build_summary_client(session), usage)
+    provider = TrackingProvider(build_summary_client(session), usage)
+    if guard_key and settings.account_gate_enabled:
+        return AccountGateProvider(provider, guard_key)
+    return provider
 
 
 def record_timing(session: Session, job: Job, key: str, seconds: float) -> None:
@@ -270,6 +342,8 @@ def _credential_summary(platform: str, cookie_file: Path | None) -> str:
 
 
 def error_details(exc: Exception) -> tuple[str, str]:
+    if isinstance(exc, AccountBlocked):
+        return "ACCOUNT_DISABLED", str(exc)
     if isinstance(exc, DeepSeekError):
         # 总结失败的原因要原样透出（Key 无效 / 余额不足 / 限流），前端据此引导用户
         return exc.code, str(exc)
@@ -752,6 +826,7 @@ class LocalWorker:
                 job = session.get(Job, job_id)
                 if not job:
                     return
+                ensure_account_active(job.id, force=True)
                 # 文案已经在库里：这是「只重试总结」或「换选项重新生成」，跳过提取与识别
                 ready = session.get(Document, job.document_id) if job.document_id else None
                 if ready is not None and ready.segments:
@@ -866,6 +941,7 @@ class LocalWorker:
             return
 
         job.stage = JobStage.SUMMARIZING.value
+        ensure_account_active(job.id, force=True)
         usage = self._job_usage(session, job)
 
         # 按一组指定素材重新合成（合并稿换选项重新生成走这条）：素材直接来自库，
@@ -886,7 +962,7 @@ class LocalWorker:
             if job.summary_agent_mode == "smart":
                 result = run_summary_agent(
                     session,
-                    build_tracked_summary_client(session, usage),
+                    build_tracked_summary_client(session, usage, guard_key=job.id),
                     documents,
                     options,
                     title=title,
@@ -905,6 +981,7 @@ class LocalWorker:
                         session, job, value, message
                     ),
                     usage=usage,
+                    guard_key=job.id,
                 )
             if not result.agent_verified:
                 result = self._review(
@@ -917,6 +994,7 @@ class LocalWorker:
                     ),
                     label=f"任务 {job.id}",
                     usage=usage,
+                    guard_key=job.id,
                 )
             summary = save_summary(
                 session,
@@ -966,7 +1044,7 @@ class LocalWorker:
             job.message = message
             session.commit()
 
-        provider = build_tracked_summary_client(session, usage)
+        provider = build_tracked_summary_client(session, usage, guard_key=job.id)
         if job.summary_agent_mode == "smart":
             job.message = "正在判断怎样处理这条视频更合适"
             session.commit()
@@ -998,6 +1076,7 @@ class LocalWorker:
                 report=lambda value, message: self._report_job(session, job, value, message),
                 label=f"任务 {job.id}",
                 usage=usage,
+                guard_key=job.id,
             )
         summary = save_summary(
             session,
@@ -1124,7 +1203,7 @@ class LocalWorker:
         if job.summary_agent_mode == "smart":
             result = run_summary_agent(
                 session,
-                build_tracked_summary_client(session, usage),
+                build_tracked_summary_client(session, usage, guard_key=job.id),
                 digest_documents,
                 options,
                 title=title,
@@ -1144,6 +1223,7 @@ class LocalWorker:
                     session, job, value, message
                 ),
                 usage=usage,
+                guard_key=job.id,
             )
         if not result.agent_verified:
             result = self._review(
@@ -1156,6 +1236,7 @@ class LocalWorker:
                 ),
                 label=f"任务 {job.id}",
                 usage=usage,
+                guard_key=job.id,
             )
         if overwrite:
             summary = overwrite_summary(
@@ -1192,6 +1273,7 @@ class LocalWorker:
         title: str,
         report: Callable[[int, str], None],
         usage: TokenUsageTracker,
+        guard_key: str | None = None,
     ) -> SummaryResult:
         materials = tuple(
             SourceMaterial(title=item.title, transcript=self._transcript_text(item))
@@ -1202,7 +1284,7 @@ class LocalWorker:
             report(min(98, 90 + int(index / max(total, 1) * 8)), message)
 
         return generate_merged_summary(
-            build_tracked_summary_client(session, usage),
+            build_tracked_summary_client(session, usage, guard_key=guard_key),
             MergedSummaryRequest(
                 options=options,
                 sources=materials,
@@ -1259,6 +1341,14 @@ class LocalWorker:
                 .where(JobBatch.id == batch_id)
             )
             if batch is None or batch.summary_status != "pending":
+                return
+            try:
+                ensure_account_active(batch.id, force=True)
+            except AccountBlocked as exc:
+                batch.summary_status = "failed"
+                batch.summary_progress = 100
+                batch.summary_message = str(exc)[:500]
+                session.commit()
                 return
             batch.summary_status = "running"
             batch.summary_progress = 90
@@ -1338,7 +1428,7 @@ class LocalWorker:
         if batch.summary_agent_mode == "smart":
             result = run_summary_agent(
                 session,
-                build_tracked_summary_client(session, usage),
+                build_tracked_summary_client(session, usage, guard_key=batch.id),
                 digest_documents,
                 options,
                 title=title,
@@ -1354,6 +1444,7 @@ class LocalWorker:
                 title=title,
                 report=report,
                 usage=usage,
+                guard_key=batch.id,
             )
         if not result.agent_verified:
             result = self._review(
@@ -1364,6 +1455,7 @@ class LocalWorker:
                 report=report,
                 label=f"批次 {batch.id}",
                 usage=usage,
+                guard_key=batch.id,
             )
         if target is not None and overwrite:
             summary = overwrite_summary(
@@ -1405,6 +1497,7 @@ class LocalWorker:
         report: Callable[[int, str], None],
         label: str,
         usage: TokenUsageTracker | None = None,
+        guard_key: str | None = None,
     ) -> SummaryResult:
         """质量门：第二个模型对照素材审一遍，专查「漏」和「编」，有问题就改一版。
 
@@ -1416,7 +1509,7 @@ class LocalWorker:
             return result
 
         provider = (
-            build_tracked_summary_client(session, usage)
+            build_tracked_summary_client(session, usage, guard_key=guard_key)
             if usage is not None
             else build_summary_client(session)
         )
@@ -1432,6 +1525,8 @@ class LocalWorker:
                 markdown=result.markdown,
                 title=title,
             )
+        except AccountBlocked:
+            raise
         except Exception as exc:  # noqa: BLE001 - 审稿不该把已经写好的稿子作废
             logger.warning("%s 审稿没做成：%s", label, exc)
             report(96, f"审稿没做成（{exc}），已按原稿保存")
@@ -1646,6 +1741,7 @@ class LocalWorker:
 
         def progress(current: int, total: int) -> None:
             ensure_active(session, job)
+            ensure_account_active(job.id)
             value = 58 + int(current / max(total, 1) * 28)
             update_job(
                 session,
@@ -1681,6 +1777,7 @@ class LocalWorker:
 
         def progress(processed_ms: int, total_ms: int) -> None:
             ensure_active(session, job)
+            ensure_account_active(job.id)
             value = 55 + int(processed_ms / max(total_ms, 1) * 33)
             update_job(
                 session,

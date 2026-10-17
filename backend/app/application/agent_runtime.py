@@ -19,6 +19,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from app.domain import AccountBlocked
 from app.infrastructure.deepseek import Completion
 
 
@@ -190,6 +191,8 @@ class AgentRuntime:
             remaining = self.max_steps - index + 1
             try:
                 action = self._call(goal, current, remaining)
+            except AccountBlocked:
+                raise
             except Exception as exc:  # noqa: BLE001 - 模型失败应交给回退路径
                 observations.append(f"模型调用失败：{exc}")
                 steps.append(
@@ -230,6 +233,8 @@ class AgentRuntime:
             tool = self.tools[name]
             try:
                 result = tool.run(args)
+            except AccountBlocked:
+                raise
             except Exception as exc:  # noqa: BLE001 - 工具失败是 Agent 可观察的事实
                 result = ToolResult(
                     observation=f"工具执行失败：{exc}",
@@ -261,6 +266,8 @@ class AgentRuntime:
         if fallback is not None:
             try:
                 result = fallback(current)
+            except AccountBlocked:
+                raise
             except Exception as exc:  # noqa: BLE001 - 回退也失败时保留结构化结论
                 result = ToolResult(
                     observation=f"回退失败：{exc}",

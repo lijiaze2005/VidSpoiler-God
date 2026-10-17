@@ -99,6 +99,27 @@ def test_summarize_records_cumulative_token_usage(monkeypatch):
         assert job.completion_tokens == summary.completion_tokens
 
 
+def test_worker_stops_when_account_is_disabled(monkeypatch):
+    init_database()
+    provider = StubProvider(reply=GOOD_MARKDOWN)
+    monkeypatch.setattr(worker_module, "build_summary_client", lambda *_args, **_kwargs: provider)
+    monkeypatch.setattr(worker_module.settings, "account_gate_enabled", True)
+    monkeypatch.setattr(worker_module, "read_token", lambda: "test-token")
+    monkeypatch.setattr(
+        worker_module.account_api,
+        "quota_check",
+        lambda *_args, **_kwargs: {"allowed": False, "reason": "账号已被停用"},
+    )
+    with SessionLocal() as session:
+        job_id, _document_id = _prepare_job(session)
+        LocalWorker()._process(job_id)
+        job = session.get(Job, job_id)
+        assert job.status == "failed"
+        assert job.error_code == "ACCOUNT_DISABLED"
+        assert "停用" in job.message
+        assert provider.calls == []
+
+
 def test_summarize_uses_saved_options(monkeypatch):
     init_database()
     provider = StubProvider(reply=GOOD_MARKDOWN)

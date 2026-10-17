@@ -189,3 +189,31 @@ def test_knowledge_task_api_returns_finished_result():
     assert body["status"] == "done"
     assert body["result"]["answer"] == "普朗克提出能量子 [S1]。"
     assert body["steps"][0]["label"] == "完成"
+
+
+def test_knowledge_task_fails_when_account_is_disabled(monkeypatch):
+    init_database()
+    monkeypatch.setattr(knowledge_tasks.settings, "account_gate_enabled", True)
+    monkeypatch.setattr(knowledge_tasks, "read_token", lambda: "test-token")
+    monkeypatch.setattr(
+        knowledge_tasks.account_api,
+        "quota_check",
+        lambda *_args, **_kwargs: {"allowed": False, "reason": "账号已被停用"},
+    )
+    with SessionLocal() as session:
+        task = knowledge_tasks.create_knowledge_task(
+            session,
+            question="这个账号还能问吗？",
+            summary_ids=["summary-1"],
+            links=[],
+            agent_mode="quick",
+        )
+        task_id = task.id
+
+    knowledge_tasks.run_knowledge_task(task_id, workspace_key())
+
+    with SessionLocal() as session:
+        failed = session.get(KnowledgeAskTask, task_id)
+        assert failed is not None
+        assert failed.status == "failed"
+        assert "停用" in (failed.error_message or "")

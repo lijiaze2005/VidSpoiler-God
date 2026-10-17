@@ -23,6 +23,11 @@ from app.application.knowledge_agent import (
     build_provider as build_knowledge_provider,
 )
 from app.application.token_usage import TokenUsageTracker
+from app.config import settings
+from app.domain import AccountBlocked
+from app.infrastructure import account_api
+from app.infrastructure.account_api import AccountApiError
+from app.infrastructure.account_store import read_token
 from app.infrastructure.database import SessionLocal
 from app.infrastructure.models import KnowledgeAskTask
 
@@ -61,6 +66,21 @@ def start_knowledge_task(task_id: str, workspace: str) -> None:
     ).start()
 
 
+def _account_block_reason() -> str:
+    if not settings.account_gate_enabled:
+        return ""
+    token = read_token()
+    if not token:
+        return "登录已失效，请重新登录"
+    try:
+        status = account_api.quota_check(token, 0)
+    except AccountApiError as exc:
+        return f"无法确认账号状态：{exc}"
+    if not status.get("allowed"):
+        return str(status.get("reason") or "账号已被停用")
+    return ""
+
+
 def resume_knowledge_tasks(workspace: str) -> None:
     """应用重启后把没跑完的提问重新排队，避免页面一直停在“处理中”。"""
 
@@ -85,6 +105,14 @@ def run_knowledge_task(task_id: str, workspace: str) -> None:
         task = session.get(KnowledgeAskTask, task_id)
         if task is None or task.status != "queued":
             return
+        reason = _account_block_reason()
+        if reason:
+            task.status = "failed"
+            task.progress = 100
+            task.message = "账号已被停用"
+            task.error_message = reason[:500]
+            session.commit()
+            return
 
         task.status = "running"
         task.progress = 5
@@ -102,6 +130,9 @@ def run_knowledge_task(task_id: str, workspace: str) -> None:
             session.commit()
 
         def on_step(step) -> None:  # type: ignore[no-untyped-def]
+            reason = _account_block_reason()
+            if reason:
+                raise AccountBlocked(reason)
             steps.append({"label": step.label, "detail": step.detail})
             task.steps_json = json.dumps(steps, ensure_ascii=False)
             task.progress = min(92, 10 + len(steps) * 12)
