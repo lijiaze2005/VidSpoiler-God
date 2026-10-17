@@ -1,4 +1,5 @@
-import { AlertTriangle, LoaderCircle, Sparkles } from 'lucide-react'
+import { AlertTriangle, Check, LoaderCircle, Sparkles } from 'lucide-react'
+import { useState } from 'react'
 
 import type { SummaryOptionCatalog, SummaryOptionGroup, SummaryOptions } from '../types'
 import { PromptTemplatePicker } from './PromptTemplatePicker'
@@ -17,6 +18,10 @@ interface Props {
   estimate?: string | null
   disabled?: boolean
   defaultOpen?: boolean
+  /** 用户在输入框里填了链接：标题轻轻脉动一下，提醒这里可以选文档形式。 */
+  attention?: boolean
+  /** 工作台是「先选好再生成」；编辑页是「改完再重新生成」，两处文案不一样。 */
+  variant?: 'workbench' | 'editor'
 }
 
 export function SummaryOptionsPanel({
@@ -26,7 +31,12 @@ export function SummaryOptionsPanel({
   error,
   estimate,
   disabled,
+  attention,
+  variant = 'workbench',
 }: Props) {
+  // 用户在面板里动过一次就不再脉动了：提醒一次就够，别一直晃
+  const [picked, setPicked] = useState(false)
+
   if (!catalog) {
     return (
       <div className="summary-options-panel muted">
@@ -43,19 +53,26 @@ export function SummaryOptionsPanel({
     )
   }
 
+  /** 用户主动改选项：记下"已经看过了"，让标题的脉动提醒停下来 */
+  const commit = (next: SummaryOptions) => {
+    setPicked(true)
+    onChange(next)
+  }
+
   const toggle = (group: SummaryOptionGroup, id: string) => {
     if (group.id === 'sections') {
       const sections = value.sections.includes(id)
         ? value.sections.filter((item) => item !== id)
         : [...value.sections, id]
-      onChange({
+      commit({
         ...value,
-        sections: sections.length ? sections : catalog.default_sections[value.doc_type] ?? [],
+        // 一个章节都不留就回落成默认骨架，免得生成一篇空文档
+        sections: sections.length ? sections : defaultSections,
       })
       return
     }
     if (group.id === 'extras') {
-      onChange({
+      commit({
         ...value,
         extras: value.extras.includes(id)
           ? value.extras.filter((item) => item !== id)
@@ -64,7 +81,7 @@ export function SummaryOptionsPanel({
       return
     }
     if (group.id === 'elements') {
-      onChange({
+      commit({
         ...value,
         elements: value.elements.includes(id)
           ? value.elements.filter((item) => item !== id)
@@ -72,11 +89,7 @@ export function SummaryOptionsPanel({
       })
       return
     }
-    if (group.id === 'doc_type') {
-      onChange({ ...value, doc_type: id, sections: catalog.default_sections[id] ?? [] })
-      return
-    }
-    onChange({ ...value, [group.id]: id })
+    commit({ ...value, [group.id]: id })
   }
 
   const isActive = (group: SummaryOptionGroup, id: string) => {
@@ -89,46 +102,22 @@ export function SummaryOptionsPanel({
             : value.extras
       return current.includes(id)
     }
-    const singles = {
-      doc_type: value.doc_type,
-      detail: value.detail,
-      timestamps: value.timestamps,
-      tone: value.tone,
-      language: value.language,
-    } as Record<string, string>
+    const singles = value as unknown as Record<string, string>
     return singles[group.id] === id
   }
 
-  const docTypeGroup = catalog.groups.find((g) => g.id === 'doc_type')
   const detailGroup = catalog.groups.find((g) => g.id === 'detail')
-  const restGroups = catalog.groups.filter((g) => g.id !== 'doc_type' && g.id !== 'detail')
+  const restGroups = catalog.groups.filter((g) => g.id !== 'detail')
+  const defaultSections =
+    catalog.groups.find((g) => g.id === 'sections')?.default ?? []
 
   return (
     <div className="summary-panel">
-      {/* 工作台区域：文档形式选择 */}
-      <div className="sp-banner">
-        <span className="sp-banner-tag">工作台区域</span>
-        <strong>选择文档形式</strong>
-      </div>
-
-      {docTypeGroup && (
-        <div className="option-group">
-          <div className="option-group-head"><span>{docTypeGroup.label}</span></div>
-          <div className="doc-type-grid" role="group" aria-label={docTypeGroup.label}>
-            {docTypeGroup.choices.map((choice) => (
-              <button
-                key={choice.id}
-                type="button"
-                className={isActive(docTypeGroup, choice.id) ? 'doc-type-tile active' : 'doc-type-tile'}
-                aria-pressed={isActive(docTypeGroup, choice.id)}
-                onClick={() => toggle(docTypeGroup, choice.id)}
-                disabled={disabled}
-              >
-                <strong>{choice.label}</strong>
-                {choice.hint && <small>{choice.hint}</small>}
-              </button>
-            ))}
-          </div>
+      {/* 工作台区域：文档形式选择。文档类型交给模型判断，这里只剩章节/呈现/详细程度这些 */}
+      {variant === 'workbench' && (
+        <div className={`sp-banner${attention && !picked ? ' sp-banner-attention' : ''}`}>
+          <span className="sp-banner-tag">工作台区域</span>
+          <strong>选择文档形式</strong>
         </div>
       )}
 
@@ -136,23 +125,31 @@ export function SummaryOptionsPanel({
         <div className="option-group">
           <div className="option-group-head">
             <span>{detailGroup.label}</span>
-            <small>默认最详尽</small>
+            <small>（默认最详尽）</small>
           </div>
           <div className="detail-switch" role="group" aria-label={detailGroup.label}>
-            {detailGroup.choices.map((choice) => (
-              <button
-                key={choice.id}
-                type="button"
-                className={isActive(detailGroup, choice.id) ? 'detail-opt active' : 'detail-opt'}
-                aria-pressed={isActive(detailGroup, choice.id)}
-                title={choice.hint || undefined}
-                onClick={() => toggle(detailGroup, choice.id)}
-                disabled={disabled}
-              >
-                <strong>{choice.label}</strong>
-                {choice.hint && <small>{choice.hint}</small>}
-              </button>
-            ))}
+            {detailGroup.choices.map((choice) => {
+              const active = isActive(detailGroup, choice.id)
+              return (
+                <button
+                  key={choice.id}
+                  type="button"
+                  className={active ? 'detail-opt active' : 'detail-opt'}
+                  aria-pressed={active}
+                  title={choice.hint || undefined}
+                  onClick={() => toggle(detailGroup, choice.id)}
+                  disabled={disabled}
+                >
+                  {active && (
+                    <span className="option-check" aria-hidden="true">
+                      <Check size={13} strokeWidth={3.2} />
+                    </span>
+                  )}
+                  <strong>{choice.label}</strong>
+                  {choice.hint && <small>{choice.hint}</small>}
+                </button>
+              )
+            })}
           </div>
           {value.detail !== 'deep' && (
             <p className="detail-warning" role="alert">
@@ -167,30 +164,94 @@ export function SummaryOptionsPanel({
         <div className="option-group" key={group.id}>
           <div className="option-group-head">
             <span>{group.label}</span>
-            {group.kind === 'multi' && <small>可多选</small>}
+            {group.kind === 'multi' && <small>（可多选）</small>}
           </div>
-          <div className="option-chips" role="group" aria-label={group.label}>
-            {group.choices.map((choice) => (
-              <button
-                key={choice.id}
-                type="button"
-                className={isActive(group, choice.id) ? 'option-chip active' : 'option-chip'}
-                aria-pressed={isActive(group, choice.id)}
-                title={choice.hint || undefined}
-                onClick={() => toggle(group, choice.id)}
-                disabled={disabled}
-              >
-                {choice.label}
-              </button>
-            ))}
-          </div>
+          {group.nested_off.length > 0 ? (
+            /* 两级选择（时间戳）：先「显示 / 不显示」，开了之后再挑具体档位 */
+            <div className="option-nested">
+              <label className="option-switch">
+                <input
+                  type="checkbox"
+                  checked={!group.nested_off.includes(
+                    (value as unknown as Record<string, string>)[group.id],
+                  )}
+                  disabled={disabled}
+                  onChange={(event) =>
+                    toggle(
+                      group,
+                      event.target.checked
+                        ? (group.choices.find(
+                            (choice) => !group.nested_off.includes(choice.id),
+                          )?.id ?? group.nested_off[0])
+                        : group.nested_off[0],
+                    )
+                  }
+                />
+                <span className="toggle" aria-hidden="true" />
+                <strong>
+                  {group.nested_off.includes(
+                    (value as unknown as Record<string, string>)[group.id],
+                  )
+                    ? '不显示'
+                    : '显示'}
+                </strong>
+              </label>
+              {!group.nested_off.includes(
+                (value as unknown as Record<string, string>)[group.id],
+              ) && (
+                <div className="option-chips" role="group" aria-label={group.label}>
+                  {group.choices
+                    .filter((choice) => !group.nested_off.includes(choice.id))
+                    .map((choice) => {
+                      const active = isActive(group, choice.id)
+                      return (
+                        <button
+                          key={choice.id}
+                          type="button"
+                          className={active ? 'option-chip active' : 'option-chip'}
+                          aria-pressed={active}
+                          title={choice.hint || undefined}
+                          onClick={() => toggle(group, choice.id)}
+                          disabled={disabled}
+                        >
+                          {active && (
+                            <Check size={13} strokeWidth={3.2} aria-hidden="true" />
+                          )}
+                          {choice.label}
+                        </button>
+                      )
+                    })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="option-chips" role="group" aria-label={group.label}>
+              {group.choices.map((choice) => {
+                const active = isActive(group, choice.id)
+                return (
+                  <button
+                    key={choice.id}
+                    type="button"
+                    className={active ? 'option-chip active' : 'option-chip'}
+                    aria-pressed={active}
+                    title={choice.hint || undefined}
+                    onClick={() => toggle(group, choice.id)}
+                    disabled={disabled}
+                  >
+                    {active && <Check size={13} strokeWidth={3.2} aria-hidden="true" />}
+                    {choice.label}
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </div>
       ))}
 
       <div className="option-group">
         <div className="option-group-head">
-          <span>补充要求（可选）</span>
-          <small>用一句话指导模型，最多 500 字；不会推翻上面的章节结构</small>
+          <span>补充要求</span>
+          <small className="option-group-note">（可选：用一句话指导模型，最多 500 字；不会推翻上面的章节结构）</small>
         </div>
         <textarea
           className="summary-custom-prompt"
@@ -198,17 +259,20 @@ export function SummaryOptionsPanel({
           maxLength={500}
           rows={2}
           placeholder="例如：重点讲清楚许可证怎么选；把提到的工具名单独列一行"
-          onChange={(event) => onChange({ ...value, custom_prompt: event.target.value })}
+          onChange={(event) => commit({ ...value, custom_prompt: event.target.value })}
           disabled={disabled}
         />
         <PromptTemplatePicker
           value={value.custom_prompt}
-          onChange={(next) => onChange({ ...value, custom_prompt: next })}
+          onChange={(next) => commit({ ...value, custom_prompt: next })}
           disabled={disabled}
         />
       </div>
       <p className="summary-options-note">
-        <Sparkles size={14} /> 提取完成后会自动按这套要求生成总结文档，生成后还能继续编辑。
+        <Sparkles size={14} />{' '}
+        {variant === 'editor'
+          ? '改完后点下方「换这套选项重新生成」，当前稿子会保留。'
+          : '提取完成后会自动按这套要求生成总结文档，生成后还能继续编辑。'}
       </p>
       {estimate && <p className="summary-estimate">{estimate}</p>}
     </div>

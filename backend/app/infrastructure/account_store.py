@@ -26,12 +26,16 @@ def save_session(
     token: str,
     expires_at: str | None,
     server_base_url: str,
+    refresh_token: str | None = None,
+    user_id: str | None = None,
 ) -> None:
     payload = {
         "phone": phone,
         "expires_at": expires_at,
         "server_base_url": server_base_url,
         "token": protect_secret(token),
+        "user_id": user_id,
+        "refresh_token": protect_secret(refresh_token) if refresh_token else None,
     }
     path = _path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,6 +52,8 @@ def read_session() -> dict[str, Any] | None:
         "phone": payload.get("phone", ""),
         "expires_at": payload.get("expires_at"),
         "server_base_url": payload.get("server_base_url", ""),
+        "user_id": payload.get("user_id", ""),
+        "has_refresh_token": bool(payload.get("refresh_token")),
     }
 
 
@@ -62,6 +68,27 @@ def read_token() -> str | None:
         return reveal_secret(protected)
     except Exception:  # noqa: BLE001 - 解密失败（换了 Windows 用户）就当没登录
         return None
+
+
+def read_refresh_token() -> str | None:
+    payload = _read_raw()
+    if not payload:
+        return None
+    protected = payload.get("refresh_token")
+    if not protected:
+        return None
+    try:
+        return reveal_secret(protected)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def read_user_id() -> str | None:
+    payload = _read_raw()
+    if not payload:
+        return None
+    value = payload.get("user_id")
+    return value if isinstance(value, str) and value else None
 
 
 def clear_session() -> bool:

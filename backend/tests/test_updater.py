@@ -42,7 +42,7 @@ def _payload(
 ) -> dict[str, object]:
     return {
         "tag_name": tag,
-        "name": f"文案工作台 {tag}",
+        "name": f"VidSpoiler {tag}",
         "body": notes,
         "published_at": "2026-09-01T10:00:00Z",
         "html_url": f"https://example.test/releases/tag/{tag}",
@@ -173,7 +173,7 @@ def test_check_reports_empty_repository(monkeypatch) -> None:
 
 
 def test_verify_archive_accepts_zip_with_executable(tmp_path: Path) -> None:
-    archive = _write_zip(tmp_path / "ok.zip", ["文案工作台/文案工作台.exe", "文案工作台/_internal/base.dll"])
+    archive = _write_zip(tmp_path / "ok.zip", ["VidSpoiler/VidSpoiler.exe", "VidSpoiler/_internal/base.dll"])
     updater._verify_archive(archive)
 
 
@@ -192,8 +192,8 @@ def test_package_info_picks_newest_archive(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     folder = tmp_path / "updates"
     folder.mkdir()
-    older = _write_zip(folder / "video-transcript-workbench-v0.1.4-win64.zip", ["文案工作台.exe"])
-    newer = _write_zip(folder / "video-transcript-workbench-v0.2.0-win64.zip", ["文案工作台.exe"])
+    older = _write_zip(folder / "video-transcript-workbench-v0.1.4-win64.zip", ["VidSpoiler.exe"])
+    newer = _write_zip(folder / "video-transcript-workbench-v0.2.0-win64.zip", ["VidSpoiler.exe"])
     # 显式拉开 mtime：同一秒里建的两个文件靠 touch 分不出先后，用例会飘
     os.utime(older, (1_700_000_000, 1_700_000_000))
     os.utime(newer, (1_700_000_600, 1_700_000_600))

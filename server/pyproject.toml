@@ -8,6 +8,10 @@ dependencies = [
   # 后台界面主题（简洁风格，中文友好）
   "django-simpleui>=2025.1",
   "djangorestframework>=3.15,<4",
+  # Supabase Postgres（Django 5 支持 psycopg 3）
+  "psycopg[binary]>=3.2,<4",
+  # 本地 Django 后台调用 Supabase Auth Admin API
+  "httpx>=0.28,<1",
   # 部署到云主机时用 PostgreSQL；本地开发不需要
   "gunicorn>=23,<24; sys_platform != 'win32'",
 ]
@@ -19,7 +23,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-DJANGO_SETTINGS_MODULE = "config.settings"
+DJANGO_SETTINGS_MODULE = "config.settings_test"
 python_files = ["test_*.py"]
 testpaths = ["apps"]
 

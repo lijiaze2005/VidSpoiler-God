@@ -1,4 +1,4 @@
-import { AlertTriangle, Ban, ChevronDown, ChevronRight, ChevronUp, Cpu, ListTodo, LoaderCircle, Pause, Play, RefreshCw, RotateCcw } from 'lucide-react'
+import { AlertTriangle, Ban, ChevronDown, ChevronRight, ChevronUp, Cpu, FileStack, ListPlus, ListTodo, LoaderCircle, Pause, Play, RefreshCw, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 
@@ -91,7 +91,8 @@ export function JobsPage() {
   const [busyId, setBusyId] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   // 批次与单条分成两个 tab：两者各自分页，挤在同一页里既不好扫，也没法各自触底加载
-  const [listTab, setListTab] = useState<'batches' | 'jobs'>('batches')
+  // 单条任务是绝大多数人的常用路径，默认先落到这里；批量任务作为第二个页签
+  const [listTab, setListTab] = useState<'batches' | 'jobs'>('jobs')
 
   // 第一页定时刷新（状态要实时），已经翻出来的旧页接在后面——否则每 2.5 秒都会把
   // 用户点出来的历史冲掉。原来的做法是一次拉 200 条，第 201 条在界面上永远看不到。
@@ -259,6 +260,20 @@ export function JobsPage() {
     }
   }
 
+  async function retryMergedSummary(id: string) {
+    setBusyId(`summary-${id}`)
+    setError('')
+    try {
+      const detail = await api.retryBatchSummary(id)
+      setExpandedBatchId(detail.id)
+      setBatchDetail(detail)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '重试合并总结失败，请稍后再试')
+    } finally {
+      setBusyId('')
+    }
+  }
+
   // 任务与批次的筛选都已在服务端做完（批次状态是派生的，服务端边扫边算，
   // 见后端 list_job_batches），`jobs` 与 `batches` 就是可见结果，本地不再过滤。
 
@@ -273,20 +288,20 @@ export function JobsPage() {
           <button
             type="button"
             role="tab"
-            aria-selected={listTab === 'batches'}
-            className={listTab === 'batches' ? 'active' : ''}
-            onClick={() => setListTab('batches')}
-          >
-            批次
-          </button>
-          <button
-            type="button"
-            role="tab"
             aria-selected={listTab === 'jobs'}
             className={listTab === 'jobs' ? 'active' : ''}
             onClick={() => setListTab('jobs')}
           >
-            单条
+            单条任务
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={listTab === 'batches'}
+            className={listTab === 'batches' ? 'active' : ''}
+            onClick={() => setListTab('batches')}
+          >
+            批量任务
           </button>
         </div>
         <div className="toolbar-filters">
@@ -304,13 +319,26 @@ export function JobsPage() {
       {error && <p className="form-message error" role="alert">{error}</p>}
       <section className="panel jobs-page-panel">
         {activeEmpty ? (
-          <EmptyState
-            icon={ListTodo}
-            title={statusFilter === 'all' ? '队列空闲' : '这个状态下没有任务'}
-            description={statusFilter === 'all'
-              ? '新建一次提取后，可以在这里看到完整进度。'
-              : '把筛选切回「全部状态」看完整队列。'}
-          />
+          listTab === 'batches' ? (
+            <EmptyState
+              icon={ListPlus}
+              title={statusFilter === 'all' ? '还没有批量任务' : '这个状态下没有批量任务'}
+              description={statusFilter === 'all'
+                ? '批量任务来自「批量提取」：一次粘贴多条链接生成的一组任务，可以整批暂停、继续、取消、重试失败项，也能把整批合成一篇总结。'
+                : '把筛选切回「全部状态」看完整队列。'}
+              action={statusFilter === 'all'
+                ? <Link className="primary-button inline" to="/?mode=batch">去批量提取</Link>
+                : undefined}
+            />
+          ) : (
+            <EmptyState
+              icon={ListTodo}
+              title={statusFilter === 'all' ? '还没有单条任务' : '这个状态下没有任务'}
+              description={statusFilter === 'all'
+                ? '到工作台粘贴一条链接或导入本地文件，提交后就能在这里看到完整进度。'
+                : '把筛选切回「全部状态」看完整队列。'}
+            />
+          )
         ) : listTab === 'batches' ? <>
           {batches.map((batch) => {
             const isExpanded = expandedBatchId === batch.id
@@ -377,6 +405,32 @@ export function JobsPage() {
                   <div className="batch-progress-row">
                     <div className="progress-track" aria-label={`批次进度 ${batch.progress}%`}><span style={{ width: `${batch.progress}%` }} /></div>
                     <span>{batch.progress}%</span>
+                  </div>
+                )}
+                {batch.summary_mode === 'merge' && (
+                  <div className={`batch-summary-row ${batch.summary_status}`}>
+                    <FileStack size={14} aria-hidden="true" />
+                    <span className="batch-summary-label">
+                      {batch.summary_status === 'pending' && '合并总结：等待全部视频提取完成'}
+                      {batch.summary_status === 'running' && `合并总结：${batch.summary_message || '正在生成'}（${batch.summary_progress}%）`}
+                      {batch.summary_status === 'done' && '合并总结：已生成一篇总结稿'}
+                      {batch.summary_status === 'failed' && `合并总结失败：${batch.summary_message || '未知原因'}`}
+                      {batch.summary_status === 'none' && '合并总结：未生成'}
+                    </span>
+                    {batch.summary_status === 'done' && batch.summary_id && (
+                      <Link className="text-button" to={`/summaries/${batch.summary_id}`}>看总结稿</Link>
+                    )}
+                    {batch.summary_status === 'failed' && (
+                      <button
+                        className="text-button"
+                        type="button"
+                        disabled={busyId === `summary-${batch.id}`}
+                        onClick={() => void retryMergedSummary(batch.id)}
+                      >
+                        {busyId === `summary-${batch.id}` ? <LoaderCircle className="spin" size={14} /> : <RotateCcw size={14} />}
+                        只重试合并总结
+                      </button>
+                    )}
                   </div>
                 )}
                 {isExpanded && (

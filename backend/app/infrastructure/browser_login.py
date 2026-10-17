@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -150,6 +151,12 @@ def browser_candidates() -> list[Path]:
 
 def browser_available() -> bool:
     return bool(browser_candidates())
+
+
+def supports(platform: str) -> bool:
+    """这个平台有没有可打开的入口页（决定了能不能用浏览器自动获取）。"""
+
+    return platform in PLATFORM_LOGIN_URLS
 
 
 def cookie_names(cookies: list[dict[str, object]]) -> set[str]:
@@ -553,6 +560,42 @@ def current_login(platform: str) -> LoginSession | None:
     require_platform(platform)
     with _lock:
         return _sessions.get(platform)
+
+
+def acquire_guest_credentials(
+    platform: str,
+    *,
+    timeout_seconds: float = GUEST_TIMEOUT_SECONDS + 30.0,
+    on_progress: Callable[[str], None] | None = None,
+) -> LoginSession:
+    """自动取一次游客访问权限，拿到就直接存进加密凭据里（用户不需要任何操作）。
+
+    等于把「平台连接」页的「一键获取访问权限」搬进任务里：开一个独立资料目录的
+    浏览器，页面自己写入游客 Cookie，关键字段一齐全就保存并关掉窗口。需要登录才能
+    看的内容游客身份救不了，那种情况由调用方告诉用户去扫码。
+
+    阻塞到有结果为止（最多 `timeout_seconds`），期间用 `on_progress` 汇报进度。
+    """
+
+    require_platform(platform)
+    if not browser_available():
+        raise BrowserLoginError("没有检测到 Chrome 或 Edge，请改用手动粘贴 Cookie")
+
+    session = start_login(platform, "guest")
+    deadline = time.time() + timeout_seconds
+    last_message = ""
+    while time.time() < deadline and session.status == "running":
+        if on_progress is not None and session.message != last_message:
+            last_message = session.message
+            on_progress(last_message)
+        time.sleep(POLL_INTERVAL_SECONDS)
+
+    if session.status == "running":
+        cancel_login(platform)
+        raise BrowserLoginError("自动获取访问权限超时了，请到「平台连接」页手动获取")
+    if session.status != "saved":
+        raise BrowserLoginError(session.message or "自动获取访问权限失败")
+    return session
 
 
 def cancel_login(platform: str) -> LoginSession:

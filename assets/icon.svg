@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512" role="img" aria-label="文案工作台">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512" role="img" aria-label="VidSpoiler">
   <!--
-    文案工作台应用图标：暖纸底 + 陶土主色的品牌色。
+    VidSpoiler 应用图标：暖纸底 + 陶土主色的品牌色。
     上方的播放三角代表「视频」，下方三行代表「文案」，合起来就是产品的核心动作。
     颜色取自前端 token：--primary #a9502e / --primary-hover #92411f，纸色 #faf3ea。
     前端页签用的是同一份图形（frontend/public/favicon.svg），改这里要一起同步。

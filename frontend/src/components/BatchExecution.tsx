@@ -1,9 +1,10 @@
-import { AlertTriangle, FileText } from 'lucide-react'
+import { AlertTriangle, FileStack, FileText, LoaderCircle, RefreshCw } from 'lucide-react'
 
 import { PlatformBadge } from './PlatformBadge'
 import { batchStatusLabels, isOpenBatch, isPossiblyStalled, jobDetailText, normalizedProgress, updatedAtFormatter } from '../lib/jobBatch'
 import { jobDisplayTitle } from '../lib/jobDisplay'
 import { jobStatusLabels, stageLabels } from '../lib/labels'
+import { tokenUsageLine } from '../lib/tokenUsage'
 import type { DocumentTitle, JobBatchDetail } from '../types'
 
 /**
@@ -17,11 +18,18 @@ export function BatchExecution({
   batch,
   titles,
   onOpenDocument,
+  onOpenSummary,
+  onRetrySummary,
+  retryingSummary,
 }: {
   batch: JobBatchDetail
   /** 已识别出的文案标题，用来把子任务行的名字从任务 ID 换成真正的标题。 */
   titles: DocumentTitle[]
   onOpenDocument: (documentId: string) => void
+  /** 整批合并出来的总结稿：不在任何一条子任务上，单独给入口。 */
+  onOpenSummary: (summaryId: string) => void
+  onRetrySummary?: () => void
+  retryingSummary?: boolean
 }) {
   return (
     <div className="task-batch">
@@ -60,6 +68,7 @@ export function BatchExecution({
           const detail = jobDetailText(job)
           const progress = normalizedProgress(job)
           const stalled = isPossiblyStalled(job)
+          const usage = tokenUsageLine(job.prompt_tokens ?? 0, job.completion_tokens ?? 0)
           return (
             <li className={`task-batch-item ${job.status}`} key={job.id}>
               <span className={`job-state ${job.status}`} aria-hidden="true" />
@@ -98,6 +107,7 @@ export function BatchExecution({
                     <span>{progress}%</span>
                   </div>
                 )}
+                {usage && <p className="task-batch-token">{usage}</p>}
                 {stalled && (
                   <p className="task-batch-stalled" role="status">
                     <AlertTriangle size={13} aria-hidden="true" />
@@ -118,6 +128,69 @@ export function BatchExecution({
           )
         })}
       </ol>
+
+      {batch.summary_mode === 'merge' && (
+        <div className={`batch-merge-summary ${batch.summary_status}`}>
+          <div className="batch-merge-head">
+            <FileStack size={15} aria-hidden="true" />
+            <strong>合并总结</strong>
+            {batch.summary_status === 'done' && <span className="status-chip completed">已生成</span>}
+            {batch.summary_status === 'failed' && <span className="status-chip failed">失败</span>}
+          </div>
+          {batch.summary_status === 'running' && (
+            <div className="task-batch-bar">
+              <div
+                className="progress-track"
+                role="progressbar"
+                aria-label="合并总结进度"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={batch.summary_progress}
+              >
+                <span style={{ width: `${batch.summary_progress}%` }} />
+              </div>
+              <span>{batch.summary_progress}%</span>
+            </div>
+          )}
+          {batch.summary_message && (
+            <p className={`batch-merge-message${batch.summary_status === 'failed' ? ' error' : ''}`}>
+              {batch.summary_status === 'running' && <LoaderCircle className="spin" size={13} aria-hidden="true" />}
+              {batch.summary_message}
+            </p>
+          )}
+          {tokenUsageLine(
+            batch.summary_prompt_tokens ?? 0,
+            batch.summary_completion_tokens ?? 0,
+          ) && (
+            <p className="batch-merge-token">
+              {tokenUsageLine(
+                batch.summary_prompt_tokens ?? 0,
+                batch.summary_completion_tokens ?? 0,
+              )}
+            </p>
+          )}
+          {batch.summary_status === 'done' && batch.summary_id && (
+            <button
+              className="text-button task-batch-open"
+              type="button"
+              onClick={() => onOpenSummary(batch.summary_id as string)}
+            >
+              <FileText size={14} /> 看合并后的总结稿
+            </button>
+          )}
+          {batch.summary_status === 'failed' && onRetrySummary && (
+            <button
+              className="text-button task-batch-open"
+              type="button"
+              disabled={retryingSummary}
+              onClick={onRetrySummary}
+            >
+              {retryingSummary ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}
+              只重试合并总结
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

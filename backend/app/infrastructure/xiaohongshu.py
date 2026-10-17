@@ -41,10 +41,17 @@ REQUEST_HEADERS: dict[str, str] = {
 }
 
 
-def request_headers(cookies_file: Path | None = None) -> dict[str, str]:
-    """组装请求头；用户配了访问凭据就带上，登录态能明显降低被风控拦下的概率。"""
+def request_headers(
+    cookies_file: Path | None = None, user_agent: str | None = None
+) -> dict[str, str]:
+    """组装请求头；用户配了访问凭据就带上，登录态能明显降低被风控拦下的概率。
+
+    `user_agent` 只在「换一版 UA 再试」时传：默认身份是 iPhone Safari。
+    """
 
     headers = dict(REQUEST_HEADERS)
+    if user_agent:
+        headers["User-Agent"] = user_agent
     cookies = read_netscape_cookies(cookies_file, COOKIE_DOMAINS["xiaohongshu"])
     if cookies:
         headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in cookies.items())
@@ -191,7 +198,9 @@ def _load_state(html: str) -> dict:
         raise XiaohongshuError("小红书页面结构发生变化，暂时无法解析，请稍后重试") from exc
 
 
-def fetch_share_page(url: str, cookies_file: Path | None = None) -> tuple[str, str]:
+def fetch_share_page(
+    url: str, cookies_file: Path | None = None, user_agent: str | None = None
+) -> tuple[str, str]:
     """读取分享页 HTML，返回 (页面内容, 最终地址)；短链由移动 UA 自动跟随跳转。
 
     `cookies_file` 是任务期间临时落盘的凭据文件，带上它就是用登录态访问。
@@ -201,7 +210,7 @@ def fetch_share_page(url: str, cookies_file: Path | None = None) -> tuple[str, s
         with httpx.Client(
             timeout=REQUEST_TIMEOUT,
             follow_redirects=True,
-            headers=request_headers(cookies_file),
+            headers=request_headers(cookies_file, user_agent),
         ) as client:
             response = client.get(url)
             response.raise_for_status()
@@ -211,8 +220,10 @@ def fetch_share_page(url: str, cookies_file: Path | None = None) -> tuple[str, s
         raise XiaohongshuError("读取小红书分享页失败，请检查网络后重试") from exc
 
 
-def resolve_media(url: str, cookies_file: Path | None = None) -> XiaohongshuMedia:
-    html, final_url = fetch_share_page(url, cookies_file)
+def resolve_media(
+    url: str, cookies_file: Path | None = None, user_agent: str | None = None
+) -> XiaohongshuMedia:
+    html, final_url = fetch_share_page(url, cookies_file, user_agent)
     # xsec_token 与分享会话绑定，直连命中风控时会被 302 到安全拦截页。
     # 这是概率性的：同一批链接有的能过有的被拦，登录态通常能解决。
     if "/404/sec_" in final_url:
@@ -231,7 +242,9 @@ def resolve_media(url: str, cookies_file: Path | None = None) -> XiaohongshuMedi
     return parse_note(_load_state(html))
 
 
-def resolve_with_fallback(url: str, cookies_file: Path | None = None) -> XiaohongshuMedia:
+def resolve_with_fallback(
+    url: str, cookies_file: Path | None = None, user_agent: str | None = None
+) -> XiaohongshuMedia:
     """HTTP 解析失败时，用本机浏览器打开页面再读（等于用户手动操作的自动化版）。
 
     配了凭据就先带凭据请求（同样是单次请求，命中风控的概率低得多），失败再退回
@@ -244,7 +257,7 @@ def resolve_with_fallback(url: str, cookies_file: Path | None = None) -> Xiaohon
     http_error: XiaohongshuError | None = None
     for attempt in attempts:
         try:
-            return resolve_media(url, attempt)
+            return resolve_media(url, attempt, user_agent)
         except XiaohongshuError as exc:
             if http_error is None:
                 http_error = exc
@@ -258,11 +271,11 @@ def resolve_with_fallback(url: str, cookies_file: Path | None = None) -> Xiaohon
         raise http_error from browser_error
 
 
-def _download(url: str, target: Path) -> None:
+def _download(url: str, target: Path, user_agent: str | None = None) -> None:
     with httpx.stream(
         "GET",
         url,
-        headers=REQUEST_HEADERS,
+        headers=request_headers(None, user_agent),
         timeout=DOWNLOAD_TIMEOUT,
         follow_redirects=True,
     ) as response:
@@ -281,6 +294,7 @@ def download_media(
     url: str,
     workspace: Path,
     media: XiaohongshuMedia | None = None,
+    user_agent: str | None = None,
 ) -> Path:
     """下载视频文件；某个直链取不到时换下一个编码或清晰度。
 
@@ -288,14 +302,14 @@ def download_media(
     直接复用可以少请求一次分享页（也少一次被风控拦掉的机会）。
     """
 
-    resolved = media or resolve_with_fallback(url)
+    resolved = media or resolve_with_fallback(url, None, user_agent)
     workspace.mkdir(parents=True, exist_ok=True)
     target = workspace / "source.mp4"
     last_error: Exception | None = None
 
     for candidate in resolved.candidates:
         try:
-            _download(candidate, target)
+            _download(candidate, target, user_agent)
         except (httpx.HTTPError, OSError) as exc:
             last_error = exc
             target.unlink(missing_ok=True)

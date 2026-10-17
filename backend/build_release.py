@@ -2,7 +2,7 @@
 
 用法（在 backend 目录下，用虚拟环境的 python；build.bat 会自动调用）：
 
-    python build_release.py                 # 打包 dist/文案工作台
+    python build_release.py                 # 打包 dist/VidSpoiler
     python build_release.py --level 1       # 只求快，压缩率低一些
     python build_release.py --output D:\\release
     python build_release.py --print-version # 只打印版本号（给批处理取用）
@@ -18,7 +18,7 @@
   （见 `app/infrastructure/updater.py` 的 select_asset），名字错了用户在界面里就下不到。
 - **版本号从 `app/config.py` 读**：界面显示的版本、OpenAPI 版本、发行包文件名必须是
   同一个来源，手动改名迟早对不上。
-- **zip 里保留 `文案工作台/` 这一层目录**：与历史发行包一致（解压后双击目录里的 exe），
+- **zip 里保留 `VidSpoiler/` 这一层目录**：与历史发行包一致（解压后双击目录里的 exe），
   更新时用户解压覆盖程序目录即可。
 """
 
@@ -34,8 +34,8 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent
 ROOT = BACKEND.parent
-# 与 文案工作台.spec 里 EXE/COLLECT 的 name 保持一致：产物目录名、zip 内层目录名都用它
-APP_NAME = "文案工作台"
+# 与 VidSpoiler.spec 里 EXE/COLLECT 的 name 保持一致：产物目录名、zip 内层目录名都用它
+APP_NAME = "VidSpoiler"
 DEFAULT_OUTPUT = ROOT / "release"
 # 每压缩这么多文件报一次进度：450 MB 的产物要跑一两分钟，没输出会让人以为卡死
 PROGRESS_FILES = 200
@@ -124,7 +124,7 @@ def main() -> int:
     executable = app_dir / f"{APP_NAME}.exe"
     if not executable.is_file():
         print(f"[错误] 找不到打包产物：{executable}")
-        print("       先运行 build.bat（或 pyinstaller 文案工作台.spec --noconfirm）再打包。")
+        print("       先运行 build.bat（或 pyinstaller VidSpoiler.spec --noconfirm）再打包。")
         return 1
 
     output = Path(args.output).expanduser().resolve()
@@ -168,7 +168,7 @@ def main() -> int:
     print(f"    校验：{checksum}（sha256 {digest}）")
     print()
     print("上传到 Releases 时保持这个文件名，工作台的「检查更新」才认得出：")
-    print(f'    gh release create v{version} "{target}" --title "文案工作台 v{version}" --notes "…"')
+    print(f'    gh release create v{version} "{target}" --title "VidSpoiler v{version}" --notes "…"')
     print(
         "    发版前确认四处版本号一致：backend/app/config.py、backend/pyproject.toml、"
         "frontend/package.json、frontend/package-lock.json"

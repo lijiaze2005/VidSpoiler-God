@@ -50,12 +50,10 @@ export function defaultSummaryOptions(catalog: SummaryOptionCatalog | null): Sum
     const value = catalog.defaults[id]
     return typeof value === 'string' ? value : group?.default[0] ?? ''
   }
-  const docType = pickSingle('doc_type') || 'general'
   return {
-    doc_type: docType,
-    sections: catalog?.default_sections[docType] ?? [],
+    sections: pickMulti('sections'),
     elements: pickMulti('elements'),
-    // 详细程度强制默认最详尽：后端默认 standard，但用户要 deep（逐段详尽）
+    // 默认最详尽：默认行为是完整保留内容，想短的用户自己往下选
     detail: 'deep',
     timestamps: pickSingle('timestamps') || 'key',
     tone: pickSingle('tone') || 'neutral',
@@ -78,7 +76,6 @@ export function describeSummaryOptions(
       ?.choices.find((choice) => choice.id === id)?.label ??
     id
   const parts = [
-    label('doc_type', options.doc_type),
     options.sections.length ? `${options.sections.length} 个章节` : '',
     label('detail', options.detail),
     options.elements.length ? `${options.elements.length} 种呈现` : '纯段落',

@@ -17,6 +17,10 @@ from django.utils import timezone
 PHONE_PATTERN = r"^1[3-9]\d{9}$"
 phone_validator = RegexValidator(re.compile(PHONE_PATTERN), "请输入 11 位大陆手机号")
 
+# 忘记密码走「联系管理员」这条路，管理员重置后的初始密码是固定的：
+# 用户登录页上就写着它，管理员不必再想一个临时密码抄给用户。
+DEFAULT_RESET_PASSWORD = "12345678"
+
 
 def normalize_phone(raw: str) -> str:
     """用户常把号码从别处复制过来，带空格或连字符，先洗干净再校验。"""
@@ -53,6 +57,14 @@ class QuotaMode(models.TextChoices):
     UNLIMITED = "unlimited", "无限开放"
 
 
+class ResetState(models.TextChoices):
+    """忘记密码这条线的进度：没申请 / 等管理员 / 管理员已重置。"""
+
+    NONE = "none", "未申请"
+    REQUESTED = "requested", "等待管理员重置"
+    DONE = "done", "管理员已重置"
+
+
 class User(AbstractBaseUser, PermissionsMixin):
     phone = models.CharField(
         "手机号", max_length=11, unique=True, validators=[phone_validator]
@@ -67,6 +79,11 @@ class User(AbstractBaseUser, PermissionsMixin):
     )
     quota_minutes = models.PositiveIntegerField("额度（分钟）", default=0)
     used_minutes = models.FloatField("已用（分钟）", default=0.0)
+    # 忘记密码：用户在登录页提交申请 → 管理员重置成初始密码 → 用户自己改成新密码后清回 none
+    reset_state = models.CharField(
+        "重置申请", max_length=16, choices=ResetState.choices, default=ResetState.NONE
+    )
+    reset_requested_at = models.DateTimeField("申请时间", null=True, blank=True)
 
     objects = UserManager()
 

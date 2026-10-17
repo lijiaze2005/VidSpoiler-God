@@ -26,18 +26,25 @@ import {
   Undo2,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 
 import { SummaryOptionsPanel } from '../components/SummaryOptionsPanel'
 import { ExportPreviewModal } from '../components/ExportPreviewModal'
 import { api } from '../lib/api'
+import { agentQualitySummary, summaryAgentLabel } from '../lib/agentDisplay'
 import { copyText } from '../lib/clipboard'
 import {
   defaultSummaryOptions,
   describeSummaryOptions,
   useSummaryCatalog,
 } from '../lib/summaryCatalog'
-import type { DocumentSummaryVersion, SummaryDetail, SummaryOptions } from '../types'
+import type {
+  AgentMemoryItem,
+  DocumentSummaryVersion,
+  SummaryAgentMode,
+  SummaryDetail,
+  SummaryOptions,
+} from '../types'
 
 // 总结稿编辑页：TipTap 富文本，工具栏向 Word 靠拢（字体、字号、颜色、对齐、表格）。
 // 正文以 HTML 为准保存，导出 Word / PDF 都走同一份内容。
@@ -86,11 +93,17 @@ export function SummaryEditorPage() {
   const [title, setTitle] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  // 改名是独立的一次保存：和正文保存分开，避免「点了保存却没生效」
+  const [savingTitle, setSavingTitle] = useState(false)
+  const titleSavingRef = useRef(false)
   const [dirty, setDirty] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [regenOptions, setRegenOptions] = useState<SummaryOptions | null>(null)
+  const [regenAgentMode, setRegenAgentMode] = useState<SummaryAgentMode>('standard')
   const [regenerating, setRegenerating] = useState(false)
+  const [memories, setMemories] = useState<AgentMemoryItem[]>([])
+  const [memoryBusy, setMemoryBusy] = useState('')
   // 同一条文案的全部成稿：多于一份时标题旁边给一个版本下拉
   const [versions, setVersions] = useState<DocumentSummaryVersion[]>([])
   // 导出前先看预览：用编辑器里的当前内容，未保存的改动也会带进去
@@ -132,7 +145,14 @@ export function SummaryEditorPage() {
         setSummary(value)
         setTitle(value.title)
         setRegenOptions(value.options)
+        setRegenAgentMode(value.agent_mode ?? 'standard')
         setLoading(false)
+        api
+          .memories({ document_id: value.document_id })
+          .then((items) => {
+            if (!cancelled) setMemories(items)
+          })
+          .catch(() => undefined)
         // 这条文案的其它稿子：拿不到也不影响正文
         api
           .documentSummaries(value.document_id)
@@ -195,14 +215,40 @@ export function SummaryEditorPage() {
   }
 
   const saveTitle = async () => {
-    if (!summary || title.trim() === summary.title) return
-    try {
-      const updated = await api.renameSummary(summary.id, title.trim())
-      setSummary(updated)
-      setMessage('标题已更新')
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '改标题失败')
+    if (!summary || titleSavingRef.current) return
+    const next = title.trim()
+    if (!next) {
+      setTitle(summary.title)
+      setError('总结稿名称不能为空')
+      return
     }
+    if (next === summary.title) {
+      setTitle(next)
+      return
+    }
+    titleSavingRef.current = true
+    setSavingTitle(true)
+    setError('')
+    try {
+      const updated = await api.renameSummary(summary.id, next)
+      setSummary(updated)
+      setTitle(updated.title)
+      setMessage('名称已更新')
+      window.setTimeout(() => setMessage(''), 2000)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '改名称失败')
+      // 失败就退回已保存的名字，输入框里不留一个「看起来改成了」的假象
+      setTitle(summary.title)
+    } finally {
+      titleSavingRef.current = false
+      setSavingTitle(false)
+    }
+  }
+
+  /** 顶部「保存」同时管正文和名称：两处改动都落盘，按钮才不会看起来没反应。 */
+  async function saveAll() {
+    await saveTitle()
+    if (dirty) await save()
   }
 
   const regenerate = async () => {
@@ -210,12 +256,62 @@ export function SummaryEditorPage() {
     setRegenerating(true)
     setError('')
     try {
-      await api.regenerateSummary(summary.id, regenOptions)
+      await api.regenerateSummary(summary.id, regenOptions, regenAgentMode)
       setMessage('已按新选项加入任务队列，完成后会在「总结文档」里多出一份新稿')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '重新生成失败')
     } finally {
       setRegenerating(false)
+    }
+  }
+
+  /** 覆盖式合并前留的上一版：恢复它，当前正文被替换（这份旧稿随后从「可恢复」里移除）。 */
+  async function restorePrevious() {
+    if (!summary || !editor) return
+    if (!window.confirm('恢复覆盖前的上一版？当前正文会被替换。')) return
+    setSaving(true)
+    setError('')
+    try {
+      const value = await api.restoreSummary(summary.id)
+      setSummary(value)
+      setTitle(value.title)
+      editor.commands.setContent(value.content_html || '<p></p>')
+      setDirty(false)
+      setMessage('已恢复上一版')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '恢复失败，请稍后再试')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function confirmMemoryItem(item: AgentMemoryItem) {
+    setMemoryBusy(item.id)
+    setError('')
+    try {
+      const updated = await api.confirmMemory(item.id)
+      setMemories((current) =>
+        current.map((row) => (row.id === updated.id ? updated : row)),
+      )
+      setMessage('已记住这条偏好，下次 Agent 任务会按需使用')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '确认记忆失败')
+    } finally {
+      setMemoryBusy('')
+    }
+  }
+
+  async function deleteMemoryItem(item: AgentMemoryItem) {
+    setMemoryBusy(item.id)
+    setError('')
+    try {
+      await api.deleteMemory(item.id)
+      setMemories((current) => current.filter((row) => row.id !== item.id))
+      setMessage('已删除这条记忆')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '删除记忆失败')
+    } finally {
+      setMemoryBusy('')
     }
   }
 
@@ -242,6 +338,10 @@ export function SummaryEditorPage() {
     )
   }
 
+  // 旧后端（或还没重启的本机服务）不会返回 sources：兜成空数组，页面照常打开
+  const sources = summary.sources ?? []
+  const titleDirty = title.trim() !== summary.title
+
   return (
     <section className="page summary-editor">
       <header className="page-head">
@@ -252,12 +352,26 @@ export function SummaryEditorPage() {
           <input
             className="summary-title-input"
             value={title}
+            maxLength={300}
+            disabled={savingTitle}
             onChange={(event) => setTitle(event.target.value)}
             onBlur={() => void saveTitle()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                void saveTitle()
+              }
+              if (event.key === 'Escape') {
+                setTitle(summary.title)
+                event.currentTarget.blur()
+              }
+            }}
             aria-label="总结文档标题"
+            title="按 Enter 保存名称；按 Esc 放弃修改"
           />
+          {savingTitle && <span className="title-saving">正在保存名称…</span>}
           {/* 重新生成会在同一条文案下多留一份稿子：这里给出切换入口 */}
-          {versions.length > 1 && (
+          {summary.source_count <= 1 && versions.length > 1 && (
             <label className="summary-version-switch">
               <span className="sr-only">切换总结稿版本</span>
               <select value={summary.id} onChange={(event) => switchVersion(event.target.value)}>
@@ -270,17 +384,39 @@ export function SummaryEditorPage() {
             </label>
           )}
           <span className="page-sub">
-            来源：{summary.document_title} · {describeSummaryOptions(summary.options, catalog)}
+            {sources.length > 1
+              ? `由 ${sources.length} 条视频合并 · `
+              : `来源：${summary.document_title} · `}
+            {describeSummaryOptions(summary.options, catalog)}
+          </span>
+          <span className={`agent-inline-badge ${summary.agent_mode === 'smart' ? 'smart' : ''}`}>
+            {summaryAgentLabel(summary.agent_mode)}
           </span>
         </div>
         <div className="summary-editor-actions">
-          {dirty && <span className="dirty-hint">有未保存的改动</span>}
-          <button className="secondary-button" type="button" onClick={() => void save()} disabled={saving || !dirty}>
+          {(dirty || titleDirty) && <span className="dirty-hint">有未保存的改动</span>}
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={() => void saveAll()}
+            disabled={saving || savingTitle || (!dirty && !titleDirty)}
+          >
             {saving ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />} 保存
           </button>
           <button className="secondary-button" type="button" onClick={() => void openExportPreview()}>
             <FileDown size={16} /> 导出
           </button>
+          {summary.has_previous_version && (
+            <button
+              className="secondary-button"
+              type="button"
+              disabled={saving}
+              title="恢复覆盖式合并前自动保存的那一版"
+              onClick={() => void restorePrevious()}
+            >
+              <RefreshCw size={16} /> 恢复上一版
+            </button>
+          )}
           <button
             className="secondary-button"
             type="button"
@@ -443,31 +579,188 @@ export function SummaryEditorPage() {
         </div>
 
         <aside className="summary-inspector">
-          <div className="inspector-block">
-            <span>生成信息</span>
-            <strong>{summary.model ?? '未知模型'}</strong>
-            <small>
-              {summary.chunk_count > 1 ? `${summary.chunk_count} 段汇总` : '一次成文'} ·{' '}
-              {Math.round(summary.duration_seconds)} 秒 ·{' '}
-              {summary.prompt_tokens + summary.completion_tokens} tokens
-            </small>
-          </div>
-          <div className="inspector-block">
-            <span>来源</span>
-            <strong>{summary.document_title}</strong>
-            <small>
-              <a href={`#/documents/${summary.document_id}`}>查看原始文案</a>
-            </small>
-          </div>
-          <SummaryOptionsPanel
-            value={regenOptions ?? defaultSummaryOptions(catalog)}
-            onChange={setRegenOptions}
-            catalog={catalog}
-            defaultOpen={false}
-          />
-          <button className="secondary-button" type="button" onClick={() => void regenerate()} disabled={regenerating}>
-            {regenerating ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />} 换这套选项重新生成
-          </button>
+          {summary.agent_mode === 'smart' && (
+            <section className="inspector-section agent-inspector">
+              <h2>智能处理说明</h2>
+              <p className="agent-quality-line">
+                {agentQualitySummary(summary.quality_report)}
+              </p>
+              {summary.quality_report?.fallback_used && (
+                <p className="agent-fallback-note">
+                  这次没有顺利完成自动处理，已改用基础生成方式，总结仍会正常产出。
+                </p>
+              )}
+              {(summary.agent_trace ?? []).length > 0 && (
+                <details className="agent-trace" open>
+                  <summary>这次智能处理做了什么（{(summary.agent_trace ?? []).length} 步）</summary>
+                  <ol>
+                    {(summary.agent_trace ?? []).map((step) => (
+                      <li key={`${step.index}-${step.action}`}>
+                        <span>{step.label}</span>
+                        <p>{step.detail}</p>
+                        {step.reason && <small>理由：{step.reason}</small>}
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+              )}
+              {(summary.quality_report?.issues ?? []).length > 0 && (
+                <div className="agent-quality-issues">
+                  <strong>核对时发现的问题</strong>
+                  <ul>
+                    {(summary.quality_report?.issues ?? []).map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {(summary.quality_report?.memory_used ?? []).length > 0 && (
+                <div className="agent-memory-used compact">
+                  <strong>这次参考了你确认过的记忆</strong>
+                  <div>
+                    {(summary.quality_report?.memory_used ?? []).map((item) => (
+                      <span className="agent-chip" key={item}>{item}</span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {memories.length > 0 && (
+            <section className="inspector-section agent-memory-panel">
+              <h2>Agent 记住的偏好</h2>
+              <p className="inspector-hint">
+                这些是 Agent 从任务里整理出的偏好或提醒。你确认后才会在后续任务中使用。
+              </p>
+              <ul className="agent-memory-list">
+                {memories.slice(0, 8).map((item) => (
+                  <li key={item.id} className={`agent-memory-item ${item.status}`}>
+                    <span className="agent-memory-kind">
+                      {item.kind === 'risk' ? '风险' : item.kind === 'preference' ? '偏好' : item.kind}
+                    </span>
+                    <p>{item.content}</p>
+                    <div>
+                      {item.status === 'candidate' ? (
+                        <button
+                          className="text-button"
+                          type="button"
+                          disabled={memoryBusy === item.id}
+                          onClick={() => void confirmMemoryItem(item)}
+                        >
+                          确认记住
+                        </button>
+                      ) : (
+                        <span className="agent-memory-active">已记住</span>
+                      )}
+                      <button
+                        className="text-button danger"
+                        type="button"
+                        disabled={memoryBusy === item.id}
+                        onClick={() => void deleteMemoryItem(item)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <section className="inspector-section">
+            <h2>总结信息</h2>
+            <div className="inspector-block">
+              <span>生成信息</span>
+              <strong>{summary.model ?? '未知模型'}</strong>
+              <small>
+                {summary.chunk_count > 1 ? `${summary.chunk_count} 段汇总` : '一次成文'} ·{' '}
+                {Math.round(summary.duration_seconds)} 秒 ·{' '}
+                {summary.prompt_tokens + summary.completion_tokens} tokens
+              </small>
+            </div>
+            <div className="inspector-block">
+              <span>来源</span>
+              <strong>{summary.document_title}</strong>
+              <small>
+                {sources.length > 1 && `等 ${sources.length} 条视频 · `}
+                <Link
+                  to={`/documents/${summary.document_id}`}
+                  state={{ from: `/summaries/${summary.id}`, label: '总结稿' }}
+                >
+                  查看原始文案
+                </Link>
+              </small>
+            </div>
+            {sources.length > 1 && (
+              <details className="summary-sources">
+                <summary>素材视频（{sources.length} 条）</summary>
+                <ul>
+                  {sources.map((source) => (
+                    <li key={source.document_id}>
+                      <Link
+                        to={`/documents/${source.document_id}`}
+                        state={{ from: `/summaries/${summary.id}`, label: '总结稿' }}
+                      >
+                        {source.title}
+                      </Link>
+                      <span>
+                        {source.duration_seconds
+                          ? `${Math.max(1, Math.round(source.duration_seconds / 60))} 分钟`
+                          : '时长未知'}
+                        {source.word_count ? ` · ${source.word_count} 字` : ''}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </section>
+
+          <section className="inspector-section">
+            <h2>文档形式</h2>
+            <div className="agent-mode-panel compact">
+              <div className="agent-mode-options" role="radiogroup" aria-label="重新生成方式">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={regenAgentMode === 'standard'}
+                  className={regenAgentMode === 'standard' ? 'agent-mode-option active' : 'agent-mode-option'}
+                  onClick={() => setRegenAgentMode('standard')}
+                  disabled={regenerating}
+                >
+                  <strong>标准生成</strong>
+                  <small>按固定要求写作</small>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={regenAgentMode === 'smart'}
+                  className={regenAgentMode === 'smart' ? 'agent-mode-option active' : 'agent-mode-option'}
+                  onClick={() => setRegenAgentMode('smart')}
+                  disabled={regenerating}
+                >
+                  <strong>智能 Agent</strong>
+                  <small>自动查找依据并核对</small>
+                </button>
+              </div>
+            </div>
+            <SummaryOptionsPanel
+              value={regenOptions ?? defaultSummaryOptions(catalog)}
+              onChange={setRegenOptions}
+              catalog={catalog}
+              defaultOpen={false}
+              variant="editor"
+            />
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => void regenerate()}
+              disabled={regenerating}
+            >
+              {regenerating ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />} 换这套选项重新生成
+            </button>
+          </section>
         </aside>
       </div>
       {exportOpen && editor && (

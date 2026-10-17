@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from django.urls import reverse
 
-from apps.accounts.models import AuthToken, User
+from apps.accounts.models import AuthToken, ResetState, User
 from apps.accounts.tokens import authenticate_token, issue_token
 
 ADMIN_PASSWORD = "Admin-2026"
@@ -56,7 +56,9 @@ def test_unban_action_restores_login(staff_client):
 
 
 @pytest.mark.django_db
-def test_reset_password_action_issues_temporary_password(staff_client):
+def test_reset_password_action_uses_fixed_initial_password(staff_client):
+    """重置后的密码是固定的 12345678，用户登录后在登录页自己改成新密码。"""
+
     user = User.objects.create_user(phone="13800000004", password="Workbench-2026")
     raw, _ = issue_token(user)
 
@@ -64,9 +66,21 @@ def test_reset_password_action_issues_temporary_password(staff_client):
 
     user.refresh_from_db()
     assert not user.check_password("Workbench-2026")
+    assert user.check_password("12345678")
+    # 状态置成「已重置」，用户回登录页点「联系管理员」就能看到提示
+    assert user.reset_state == ResetState.DONE
     # 旧凭证全部失效，用户必须用新密码重新登录
     assert authenticate_token(raw) is None
     assert AuthToken.objects.filter(user=user, revoked_at__isnull=True).count() == 0
+
+
+@pytest.mark.django_db
+def test_reset_password_action_does_not_print_the_password(staff_client):
+    """固定密码不需要管理员抄给用户，后台消息里就不该出现它。"""
+
+    user = User.objects.create_user(phone="13800000008", password="Workbench-2026")
+    response = _run_action(staff_client, "reset_password", user)
+    assert "12345678" not in response.content.decode()
 
 
 @pytest.mark.django_db

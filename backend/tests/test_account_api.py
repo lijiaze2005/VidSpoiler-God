@@ -6,7 +6,13 @@ from fastapi.testclient import TestClient
 from app.api import account as account_module
 from app.config import settings
 from app.infrastructure.account_api import AccountApiError
-from app.infrastructure.account_store import clear_session, read_session, read_token
+from app.infrastructure.account_store import (
+    clear_session,
+    read_refresh_token,
+    read_session,
+    read_token,
+    read_user_id,
+)
 from app.main import app
 
 client = TestClient(app)
@@ -29,7 +35,7 @@ def test_status_without_session(monkeypatch):
     monkeypatch.setattr(account_module.account_api, "health", lambda: True)
     payload = client.get("/api/account").json()
     assert payload["logged_in"] is False
-    assert payload["server_base_url"] == settings.server_base_url
+    assert payload["server_base_url"] == settings.supabase_url
     assert payload["server_reachable"] is True
 
 
@@ -59,6 +65,26 @@ def test_login_saves_encrypted_session(monkeypatch):
     status = client.get("/api/account").json()
     assert status["logged_in"] is True
     assert status["phone"] == "13800000031"
+
+
+def test_login_saves_refresh_token_and_user_id_encrypted(monkeypatch):
+    payload = {
+        **SESSION_PAYLOAD,
+        "refresh_token": "refresh-token-abc",
+        "user_id": "user-123",
+    }
+    monkeypatch.setattr(
+        account_module.account_api, "login", lambda **_kwargs: dict(payload)
+    )
+    client.post(
+        "/api/account/login",
+        json={"phone": "13800000031", "password": "Workbench-2026"},
+    )
+
+    stored_text = (settings.data_dir / "session.json").read_text(encoding="utf-8")
+    assert "refresh-token-abc" not in stored_text
+    assert read_refresh_token() == "refresh-token-abc"
+    assert read_user_id() == "user-123"
 
 
 def test_login_surfaces_server_message(monkeypatch):
@@ -121,6 +147,78 @@ def test_balance_is_explicitly_not_ready():
     payload = client.get("/api/account/balance").json()
     assert payload["balance_seconds"] is None
     assert "计费" in payload["note"]
+
+
+def test_password_reset_request_forwards_state(monkeypatch):
+    monkeypatch.setattr(
+        account_module.account_api,
+        "request_password_reset",
+        lambda _phone: {"state": "done", "detail": "已重置密码：管理员已把你的密码重置为初始密码"},
+    )
+    response = client.post(
+        "/api/account/password/reset-request", json={"phone": "13800000031"}
+    )
+    assert response.status_code == 200
+    assert response.json()["state"] == "done"
+
+
+def test_password_reset_request_surfaces_server_message(monkeypatch):
+    def fake_request(_phone):
+        raise AccountApiError("SERVER_ERROR", "请输入 11 位大陆手机号")
+
+    monkeypatch.setattr(account_module.account_api, "request_password_reset", fake_request)
+    response = client.post(
+        "/api/account/password/reset-request", json={"phone": "12345"}
+    )
+    assert response.status_code == 400
+    assert "11 位" in response.json()["detail"]
+
+
+def test_change_password_with_old_password(monkeypatch):
+    captured = {}
+
+    def fake_change(**kwargs):
+        captured.update(kwargs)
+        return {"detail": "密码已更新，请用新密码登录"}
+
+    monkeypatch.setattr(account_module.account_api, "change_password", fake_change)
+    response = client.post(
+        "/api/account/password/change",
+        json={
+            "phone": "13800000031",
+            "old_password": "12345678",
+            "new_password": "Workbench-2027",
+            "new_password_confirm": "Workbench-2027",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["detail"] == "密码已更新，请用新密码登录"
+    assert captured == {
+        "phone": "13800000031",
+        "old_password": "12345678",
+        "new_password": "Workbench-2027",
+        "new_password_confirm": "Workbench-2027",
+    }
+    # 改密码不该顺手把本机登录态写进去
+    assert read_token() is None
+
+
+def test_change_password_surfaces_wrong_old_password(monkeypatch):
+    def fake_change(**_kwargs):
+        raise AccountApiError("SERVER_ERROR", "手机号或原密码不正确")
+
+    monkeypatch.setattr(account_module.account_api, "change_password", fake_change)
+    response = client.post(
+        "/api/account/password/change",
+        json={
+            "phone": "13800000031",
+            "old_password": "nope-1234",
+            "new_password": "Workbench-2027",
+            "new_password_confirm": "Workbench-2027",
+        },
+    )
+    assert response.status_code == 400
+    assert "不正确" in response.json()["detail"]
 
 
 def test_the_user_app_has_no_admin_entry():

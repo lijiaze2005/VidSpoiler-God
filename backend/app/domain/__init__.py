@@ -14,6 +14,7 @@ from app.domain.model import (
     ModelTier,
     human_size,
 )
+from app.domain.provider import ProviderSpec
 from app.domain.transcript import MediaInfo, TranscriptChunk
 
 __all__ = [
@@ -33,6 +34,7 @@ __all__ = [
     "ModelStatus",
     "ModelTier",
     "Platform",
+    "ProviderSpec",
     "SourceType",
     "TranscriptChunk",
     "human_size",

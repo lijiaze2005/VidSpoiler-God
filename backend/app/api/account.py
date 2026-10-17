@@ -15,8 +15,8 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.infrastructure import account_api
 from app.infrastructure.account_api import AccountApiError
-from app.infrastructure.database import init_database
 from app.infrastructure.account_store import clear_session, read_session, read_token, save_session
+from app.infrastructure.database import init_database
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,19 @@ class LoginPayload(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class PasswordResetRequestPayload(BaseModel):
+    """忘记密码：只收手机号，用户此时根本登不进来，问他密码没有意义。"""
+
+    phone: str = Field(min_length=1, max_length=20)
+
+
+class PasswordChangePayload(BaseModel):
+    phone: str = Field(min_length=1, max_length=20)
+    old_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+    new_password_confirm: str = Field(min_length=8, max_length=128)
+
+
 @router.get("")
 def account_status() -> dict[str, Any]:
     """本机登录态：界面据此决定是显示登录页还是主界面。"""
@@ -46,11 +59,11 @@ def account_status() -> dict[str, Any]:
             "logged_in": False,
             "phone": "",
             "expires_at": None,
-            "server_base_url": settings.server_base_url,
+            "server_base_url": settings.supabase_url,
             "server_reachable": reachable,
         }
     token = read_token()
-    logged_in = bool(token) and session.get("server_base_url") == settings.server_base_url
+    logged_in = bool(token) and session.get("server_base_url") == settings.supabase_url
     if logged_in and reachable:
         try:
             account_api.me(token or "")
@@ -63,7 +76,7 @@ def account_status() -> dict[str, Any]:
         "logged_in": logged_in,
         "phone": session.get("phone", ""),
         "expires_at": session.get("expires_at"),
-        "server_base_url": settings.server_base_url,
+        "server_base_url": settings.supabase_url,
         "server_reachable": reachable,
     }
 
@@ -143,6 +156,27 @@ def account_logout() -> dict[str, Any]:
     return {"logged_in": False}
 
 
+@router.post("/password/reset-request")
+def account_password_reset_request(payload: PasswordResetRequestPayload) -> dict[str, Any]:
+    """忘记密码：提交申请并取回进度（等管理员 / 已重置）。"""
+
+    with _translate_errors():
+        return account_api.request_password_reset(payload.phone)
+
+
+@router.post("/password/change")
+def account_password_change(payload: PasswordChangePayload) -> dict[str, Any]:
+    """登录页自助改密码。改的是服务端的密码，本机登录态不参与，也不落盘。"""
+
+    with _translate_errors():
+        return account_api.change_password(
+            phone=payload.phone,
+            old_password=payload.old_password,
+            new_password=payload.new_password,
+            new_password_confirm=payload.new_password_confirm,
+        )
+
+
 @router.get("/balance")
 def account_balance() -> dict[str, Any]:
     """余额：计费阶段才会返回真实数字，现在先明确告诉界面「还没接入」。"""
@@ -161,7 +195,9 @@ def _start_session(payload: dict[str, Any]) -> dict[str, Any]:
         phone=str(user.get("phone", "")),
         token=str(token),
         expires_at=payload.get("expires_at"),
-        server_base_url=settings.server_base_url,
+        server_base_url=settings.supabase_url,
+        refresh_token=payload.get("refresh_token"),
+        user_id=payload.get("user_id"),
     )
     # 换账号就是换数据空间：先把新空间的表建好，后面的请求才不会撞上「没有这张表」
     init_database()

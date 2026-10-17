@@ -5,6 +5,7 @@ import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from sqlalchemy import func, select
@@ -29,8 +30,15 @@ from app.infrastructure.models import (
     Job,
     JobBatch,
     SummaryDocument,
+    SummarySource,
     TranscriptSegment,
     new_id,
+)
+from app.infrastructure.provider_catalog import (
+    DEFAULT_PROVIDER_ID,
+    get_provider,
+    is_official_deepseek,
+    provider_label,
 )
 from app.schemas import (
     AuthorSummary,
@@ -43,9 +51,13 @@ from app.schemas import (
     JobRead,
     SegmentWrite,
     SettingPatch,
+    SummaryOptionsPayload,
 )
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from app.infrastructure.deepseek import ApiKeyProbe
 
 # 段落之间的空行（含只有空白字符的行）
 _BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
@@ -70,6 +82,10 @@ DEFAULT_SETTINGS = {
 FALLBACK_API_KEY_SETTING = "fallback_api_key"
 # DeepSeek（AI 总结）的 Key：用户在前端填写，DPAPI 加密存本机；优先级高于 .env.local
 DEEPSEEK_API_KEY_SETTING = "deepseek_api_key"
+# 总结用的服务商与地址：空字符串表示「跟随预设 / 环境变量」，落库的才是用户手填的
+SUMMARY_PROVIDER_SETTING = "summary_provider"
+SUMMARY_BASE_URL_SETTING = "summary_base_url"
+SUMMARY_MODEL_SETTING = "summary_model"
 
 # 旧版本存的是 auto / fast / accurate，读取时映射到具体模型，避免升级后设置失效。
 LEGACY_MODE_MODELS = {
@@ -120,10 +136,16 @@ def _build_job(
         summary_options=json.dumps(
             payload.summary_options.to_options().as_dict(), ensure_ascii=False
         ),
+        summary_title=payload.summary_title,
+        summary_target_id=payload.summary_target_id,
+        summary_output=payload.summary_output,
+        summary_agent_mode=payload.summary_agent_mode,
     )
 
 
 def create_job(session: Session, payload: JobCreate) -> Job:
+    if payload.summary_target_id:
+        require_summary_target(session, payload.summary_target_id)
     job = _build_job(payload)
     session.add(job)
     session.commit()
@@ -141,6 +163,21 @@ class JobBatchIdempotencyConflict(Exception):
 
 class JobBatchControlError(Exception):
     """批次当前状态不允许执行请求的控制动作。"""
+
+
+class SummaryTargetError(Exception):
+    """要并入的总结稿不存在、还没生成完成，或与当前总结方式冲突。"""
+
+
+def require_summary_target(session: Session, summary_id: str) -> SummaryDocument:
+    """要并入的总结必须存在：宁可提交前 422，也不要跑完提取才发现没处可并。"""
+
+    summary = session.get(SummaryDocument, summary_id)
+    if summary is None:
+        raise SummaryTargetError("要并入的总结稿不存在或已被删除，请重新选择")
+    if summary.status != "ready":
+        raise SummaryTargetError("要并入的总结稿还没生成完成，请换一份或稍后再试")
+    return summary
 
 
 def preflight_job_batch(sources: list[str]) -> JobBatchPreflightRead:
@@ -212,6 +249,11 @@ def _batch_fingerprint(payload: JobBatchCreate, normalized_sources: list[str]) -
             "mode": payload.mode,
             "model_id": payload.model_id,
             "prefer_subtitle": payload.prefer_subtitle,
+            "summary_mode": payload.summary_mode,
+            "summary_title": payload.summary_title,
+            "summary_target_id": payload.summary_target_id,
+            "summary_output": payload.summary_output,
+            "summary_agent_mode": payload.summary_agent_mode,
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -284,6 +326,13 @@ def _derive_batch_status(batch: JobBatch, counts: dict[str, int]) -> str:
     if counts["queued"]:
         # 暂停过后又有子任务跑完，说明这个批次推进过，不该退回「等待中」
         return "running" if terminal_count else "queued"
+    # 子任务都结束了，但整批合并总结还在跑：批次仍算「进行中」，
+    # 否则前端会停止轮询，用户看到的是一张完成态卡片、却永远等不到那篇稿子
+    if batch.summary_mode == "merge" and terminal_count == total:
+        if batch.summary_status in {"pending", "running"}:
+            return "running"
+        if batch.summary_status == "failed":
+            return "partial_failed" if counts["completed"] else "failed"
     if counts["completed"] == total:
         return "completed"
     if counts["completed"] and (counts["failed"] or counts["cancelled"]):
@@ -385,6 +434,12 @@ def create_job_batch(
         raise JobBatchValidationError(
             f"第 {', '.join(problem_positions)} 条链接重复、为空或暂不支持，请修正后重试"
         )
+    if payload.summary_target_id:
+        if payload.summary_mode != "merge":
+            raise JobBatchValidationError(
+                "要并入已有总结时，请把总结方式选为「合并成一篇」"
+            )
+        require_summary_target(session, payload.summary_target_id)
     normalized_sources = [item.normalized_source or "" for item in preflight.items]
     fingerprint = _batch_fingerprint(payload, normalized_sources)
     existing = session.scalar(
@@ -408,6 +463,14 @@ def create_job_batch(
         client_request_id=payload.client_request_id,
         request_fingerprint=fingerprint,
         parent_batch_id=parent_batch_id,
+        summary_mode=payload.summary_mode,
+        summary_title=payload.summary_title,
+        summary_target_id=payload.summary_target_id,
+        summary_output=payload.summary_output,
+        summary_agent_mode=payload.summary_agent_mode,
+        summary_status="pending" if payload.summary_mode == "merge" else "none",
+        summary_progress=0,
+        summary_message="等待全部视频提取完成" if payload.summary_mode == "merge" else None,
     )
     for position, item in enumerate(preflight.items, start=1):
         batch.jobs.append(
@@ -419,6 +482,7 @@ def create_job_batch(
                     model_id=payload.model_id,
                     prefer_subtitle=payload.prefer_subtitle,
                     summary_options=payload.summary_options,
+                    summary_agent_mode=payload.summary_agent_mode,
                 ),
                 batch_position=position,
             )
@@ -450,6 +514,12 @@ def serialize_job_batch(batch: JobBatch, *, include_jobs: bool = False) -> JobBa
         job.progress / 100 for job in batch.jobs if job.status == "running"
     )
     progress = round(progress_units / total * 100) if total else 0
+    if batch.summary_mode == "merge" and terminal_count == total:
+        # 视频都跑完只是 95%，剩下 5% 留给「合并成一篇」
+        if batch.summary_status in {"pending", "running"}:
+            progress = min(progress, 95)
+        elif batch.summary_status == "done":
+            progress = 100
     # 状态推导只此一处：列表筛选用的是同一个函数，两边不会走偏
     derived_status = _derive_batch_status(batch, counts)
 
@@ -468,6 +538,17 @@ def serialize_job_batch(batch: JobBatch, *, include_jobs: bool = False) -> JobBa
         failed_count=counts["failed"],
         cancelled_count=counts["cancelled"],
         parent_batch_id=batch.parent_batch_id,
+        summary_mode=batch.summary_mode or "separate",
+        summary_title=batch.summary_title,
+        summary_status=batch.summary_status or "none",
+        summary_progress=batch.summary_progress or 0,
+        summary_message=batch.summary_message,
+        summary_id=batch.summary_document_id,
+        summary_prompt_tokens=batch.summary_prompt_tokens or 0,
+        summary_completion_tokens=batch.summary_completion_tokens or 0,
+        summary_target_id=batch.summary_target_id,
+        summary_output=batch.summary_output or "new",
+        summary_agent_mode=batch.summary_agent_mode or "standard",
         created_at=batch.created_at,
         updated_at=updated_at,
     )
@@ -498,6 +579,21 @@ def resume_job_batch(session: Session, batch: JobBatch) -> JobBatch:
     return batch
 
 
+def retry_batch_summary(session: Session, batch: JobBatch) -> JobBatch:
+    """合并总结失败后重跑：只重跑这一步，已经提取好的文案不会重新下载。"""
+
+    if batch.summary_mode != "merge":
+        raise JobBatchControlError("这个批次没有合并总结")
+    if batch.summary_status != "failed":
+        raise JobBatchControlError("只有失败的合并总结可以重试")
+    batch.summary_status = "pending"
+    batch.summary_progress = 0
+    batch.summary_message = "等待重试合并总结"
+    batch.summary_document_id = None
+    session.commit()
+    return batch
+
+
 def cancel_job_batch(session: Session, batch: JobBatch) -> JobBatch:
     if batch.control_status != "cancelled" and serialize_job_batch(batch).status in {
         "completed",
@@ -521,6 +617,7 @@ def retry_failed_job_batch(session: Session, batch: JobBatch) -> JobBatch:
     if not failed_jobs:
         raise JobBatchControlError("这个批次没有失败任务")
     first_job = failed_jobs[0]
+    merge = (batch.summary_mode or "separate") == "merge"
     return create_job_batch(
         session,
         JobBatchCreate(
@@ -529,6 +626,15 @@ def retry_failed_job_batch(session: Session, batch: JobBatch) -> JobBatch:
             mode=first_job.mode,
             model_id=first_job.requested_model_id,
             prefer_subtitle=first_job.prefer_subtitle,
+            # 重试也是一次生成：把原来的总结要求与合并方式带上，别悄悄回落成默认值
+            summary_options=SummaryOptionsPayload.model_validate(
+                json.loads(first_job.summary_options or "{}")
+            ),
+            summary_mode="merge" if merge else "separate",
+            # 重试批次只合并这次重跑成功的条目，不再并进之前那份稿子，避免重复叠加
+            summary_title=(f"{batch.summary_title or batch.title}（重试）" if merge else None),
+            summary_target_id=None,
+            summary_output="new",
             client_request_id=f"retry-{uuid4()}",
         ),
         parent_batch_id=batch.id,
@@ -555,6 +661,12 @@ def retry_job(session: Session, job: Job) -> Job:
             mode=job.mode,
             model_id=job.requested_model_id,
             prefer_subtitle=job.prefer_subtitle,
+            summary_options=SummaryOptionsPayload.model_validate(
+                json.loads(job.summary_options or "{}")
+            ),
+            summary_title=job.summary_title,
+            summary_target_id=job.summary_target_id,
+            summary_output=job.summary_output,
         ),
     )
 
@@ -628,11 +740,18 @@ def _document_query(
         stmt = stmt.where(Document.uploader == uploader)
     if only_with_summary:
         # 有稿子才算「这个栏目里的内容」：只有文案、稿子还没生成或生成失败的不列
+        # 合并稿不算：它属于「合并稿」栏目，不是这条视频自己的单篇稿
+        merged_ids = (
+            select(SummarySource.summary_id)
+            .group_by(SummarySource.summary_id)
+            .having(func.count(SummarySource.id) > 1)
+        )
         stmt = stmt.where(
             select(SummaryDocument.id)
             .where(
                 SummaryDocument.document_id == Document.id,
                 SummaryDocument.status == SUMMARY_READY,
+                SummaryDocument.id.not_in(merged_ids),
             )
             .exists()
         )
@@ -742,11 +861,19 @@ def summary_digests(session: Session, document_ids: list[str]) -> dict[str, Summ
 
     if not document_ids:
         return {}
+    # 合并稿不参与「这条视频自己那份稿」：它可能挂在第一条素材上，
+    # 但那是整批产出的另一类文档，混进来会让视频列表的入口指错地方。
+    merged_ids = (
+        select(SummarySource.summary_id)
+        .group_by(SummarySource.summary_id)
+        .having(func.count(SummarySource.id) > 1)
+    )
     rows = session.execute(
         select(SummaryDocument.document_id, SummaryDocument.id, SummaryDocument.title)
         .where(
             SummaryDocument.document_id.in_(document_ids),
             SummaryDocument.status == SUMMARY_READY,
+            SummaryDocument.id.not_in(merged_ids),
         )
         .order_by(SummaryDocument.created_at.desc(), SummaryDocument.id.desc())
     ).all()
@@ -765,12 +892,18 @@ def summary_digests(session: Session, document_ids: list[str]) -> dict[str, Summ
 def list_document_summaries(session: Session, document_id: str) -> list[SummaryDocument]:
     """同一条文案的全部成稿，新的在前；编辑页据此切换版本。"""
 
+    merged_ids = (
+        select(SummarySource.summary_id)
+        .group_by(SummarySource.summary_id)
+        .having(func.count(SummarySource.id) > 1)
+    )
     return list(
         session.scalars(
             select(SummaryDocument)
             .where(
                 SummaryDocument.document_id == document_id,
                 SummaryDocument.status == SUMMARY_READY,
+                SummaryDocument.id.not_in(merged_ids),
             )
             .order_by(SummaryDocument.created_at.desc(), SummaryDocument.id.desc())
         )
@@ -906,9 +1039,23 @@ def delete_document(session: Session, document: Document) -> None:
         else:
             session.delete(job)
     delete_cover(document.cover_file)
+    # 合并稿牵连多条视频：删掉其中一条时不能把整篇稿子一起带走。
+    # 先把这条素材从关系里摘掉，主文档换到剩下第一条；只剩自己一条时才随文案删除。
+    kept_summary_ids: set[str] = set()
+    for summary in list(document.summaries):
+        remaining = [item for item in summary.sources if item.document_id != document.id]
+        if summary.source_count <= 1 or not remaining:
+            continue
+        for link in [item for item in summary.sources if item.document_id == document.id]:
+            summary.sources.remove(link)
+        next_document = session.get(Document, remaining[0].document_id)
+        if next_document is not None:
+            summary.document = next_document
+        kept_summary_ids.add(summary.id)
     # 云端要跟着标记删除，所以先留墓碑（记的是本机 id）
     for summary in list(document.summaries):
-        record_deletion(session, kind="summary", remote_key=summary.id)
+        if summary.id not in kept_summary_ids:
+            record_deletion(session, kind="summary", remote_key=summary.id)
     record_deletion(session, kind="document", remote_key=document.id)
     session.delete(document)
     session.commit()
@@ -1157,6 +1304,12 @@ def read_settings(session: Session) -> dict[str, object]:
         "fallback_api_key_length": len(fallback_key) if fallback_key else 0,
         "deepseek_api_key_set": bool(deepseek_key),
         "deepseek_api_key_length": len(deepseek_key) if deepseek_key else 0,
+        # 服务商只回选中的 id 与「当前生效」的地址、模型；界面据此预填输入框
+        "summary_provider": read_summary_provider(session),
+        "summary_base_url": effective_summary_base_url(session),
+        "summary_model": effective_summary_model(session),
+        "summary_base_url_custom": bool(stored_setting(session, SUMMARY_BASE_URL_SETTING)),
+        "summary_model_custom": bool(stored_setting(session, SUMMARY_MODEL_SETTING)),
         "auto_check_update": merged["auto_check_update"] == "true",
         "ignored_version": merged["ignored_version"],
     }
@@ -1228,29 +1381,123 @@ def effective_deepseek_api_key(session: Session) -> str:
     return settings.deepseek_api_key
 
 
-def verify_deepseek_api_key(api_key: str) -> tuple[bool, str]:
+def stored_setting(session: Session, key: str) -> str:
+    """读一个明文入库的设置项；没配过就是空串。"""
+
+    setting = session.get(AppSetting, key)
+    return (setting.value or "").strip() if setting is not None else ""
+
+
+def write_setting(session: Session, key: str, value: str) -> None:
+    """写设置项；空串表示删掉这一条，回到预设 / 环境变量。"""
+
+    setting = session.get(AppSetting, key)
+    if not value:
+        if setting is not None:
+            session.delete(setting)
+        return
+    if setting is not None:
+        setting.value = value
+        return
+    session.add(AppSetting(key=key, value=value))
+
+
+def read_summary_provider(session: Session) -> str:
+    """用户选的服务商 id；没选过、或存的值已经不认识时，回到默认的 DeepSeek。"""
+
+    value = stored_setting(session, SUMMARY_PROVIDER_SETTING)
+    return value if get_provider(value) else DEFAULT_PROVIDER_ID
+
+
+def effective_summary_base_url(session: Session) -> str:
+    """总结实际要用的接口地址：用户手填的优先。
+
+    没手填时，默认服务商跟随 .env.local（网关部署改环境变量就行，不用碰界面），
+    其它服务商用预设里那家官方的兼容地址。
+    """
+
+    stored = stored_setting(session, SUMMARY_BASE_URL_SETTING)
+    if stored:
+        return stored
+    provider = read_summary_provider(session)
+    if provider == DEFAULT_PROVIDER_ID:
+        return settings.deepseek_base_url
+    spec = get_provider(provider)
+    # 自定义服务商没有预设地址：宁可留空让上层报「还没填地址」，
+    # 也不要悄悄回落到 DeepSeek 官方——那会拿别家的 Key 去打官方接口。
+    return spec.base_url if spec else ""
+
+
+def effective_summary_model(session: Session) -> str:
+    """总结实际要用的模型名：用户手填的 → 环境变量（默认服务商）→ 预设。"""
+
+    stored = stored_setting(session, SUMMARY_MODEL_SETTING)
+    if stored:
+        return stored
+    provider = read_summary_provider(session)
+    if provider == DEFAULT_PROVIDER_ID:
+        return settings.deepseek_model
+    spec = get_provider(provider)
+    # 自定义服务商没有预设模型：宁可留空让用户挑，也不要把 deepseek-chat
+    # 发到一个别家的网关上（对方只会回一个看不懂的报错）。
+    return spec.model if spec else ""
+
+
+def summary_provider_label(session: Session) -> str:
+    return provider_label(read_summary_provider(session))
+
+
+def summary_key_missing_message(session: Session) -> str:
+    """没配 Key 时的提示：说清是哪家的 Key、去哪儿填。"""
+
+    return (
+        f"尚未配置 {summary_provider_label(session)} API Key："
+        "请在右上角设置里填写你的 Key（只保存在本机）"
+    )
+
+
+def summary_endpoint_missing_message() -> str:
+    """选了自定义服务商却还没填地址时的提示。"""
+
+    return "还没有填接口地址：请在右上角设置里选择服务商，或填上你用的网关地址"
+
+
+def summary_model_missing_message() -> str:
+    """选了自定义服务商却还没填模型名时的提示。"""
+
+    return "还没有填模型名：请在右上角设置里点「校验」取回可用模型，或填上网关要求的模型名"
+
+
+def verify_summary_api_key(session: Session, api_key: str) -> "ApiKeyProbe":
     """保存 Key 时顺手验一次：Key 对不对立刻知道，不用等任务失败。
 
+    只在「地址就是 DeepSeek 官方」时先看格式——那时格式不对基本是复制漏了半截，
+    早点说清比发一次请求回来一个 401 有用。换成别家或中转站后一律以接口回应为准，
     只调免费的鉴权端点，不产生任何生成费用。
     """
 
-    from app.infrastructure.deepseek import check_api_key
+    from app.infrastructure.deepseek import ApiKeyProbe, probe_api_key
 
     key = (api_key or "").strip()
+    base_url = effective_summary_base_url(session)
     official_shape = bool(re.fullmatch(r"sk-[0-9a-f]{32}", key))
     # 日志里只记形状，不记 Key 本身：回头排查时能看出「用户填的」和「我们收到的」是否一致
     logger.info(
-        "校验 DeepSeek Key：长度 %s，符合官方格式 %s，接口地址 %s",
+        "校验总结 Key：长度 %s，符合 DeepSeek 官方格式 %s，接口地址 %s",
         len(key),
         official_shape,
-        settings.deepseek_base_url,
+        base_url,
     )
-    if key and not official_shape:
-        return False, (
-            f"这个 Key 的格式不像 DeepSeek 官方的：官方是 sk- 加 32 位十六进制（共 35 位），"
-            f"你填的是 {len(key)} 位。请确认是从 platform.deepseek.com 复制的完整 Key"
+    if not base_url:
+        return ApiKeyProbe(False, summary_endpoint_missing_message())
+    if key and not official_shape and is_official_deepseek(base_url):
+        return ApiKeyProbe(
+            False,
+            "这个 Key 的格式不像 DeepSeek 官方的：官方是 sk- 加 32 位十六进制（共 35 位），"
+            f"你填的是 {len(key)} 位。如果用的是别家的 Key，请把服务商换成对应的一家"
+            "（或「自定义 / 中转站」）再保存。",
         )
-    return check_api_key(key, base_url=settings.deepseek_base_url)
+    return probe_api_key(key, base_url=base_url)
 
 
 def update_settings(session: Session, patch: SettingPatch) -> dict[str, str | bool]:
@@ -1262,6 +1509,16 @@ def update_settings(session: Session, patch: SettingPatch) -> dict[str, str | bo
     deepseek_key = payload.pop("deepseek_api_key", None)
     if deepseek_key is not None:
         write_deepseek_api_key(session, deepseek_key.strip())
+    # 服务商与接口地址：空串代表「跟随预设 / 环境变量」，同样不能走通用分支原样入库
+    provider = payload.pop("summary_provider", None)
+    if provider is not None:
+        write_setting(session, SUMMARY_PROVIDER_SETTING, provider.strip())
+    base_url = payload.pop("summary_base_url", None)
+    if base_url is not None:
+        write_setting(session, SUMMARY_BASE_URL_SETTING, base_url)
+    model = payload.pop("summary_model", None)
+    if model is not None:
+        write_setting(session, SUMMARY_MODEL_SETTING, model)
     for key, value in payload.items():
         stored_value = str(value).lower() if isinstance(value, bool) else str(value)
         setting = session.get(AppSetting, key)

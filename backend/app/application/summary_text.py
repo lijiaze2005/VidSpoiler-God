@@ -5,13 +5,17 @@ from collections.abc import Sequence
 
 import markdown as markdown_lib
 
-from app.domain.summary_options import SECTION_LABELS
+from app.domain.summary_options import DOC_TYPE_LABELS, SECTION_LABELS
 
 CHUNK_TOKEN_LIMIT = 6_000
 MAX_CHUNKS = 12
 PREFILL_TOKEN_LIMIT = 24_000
 CJK_RATIO = 0.7
 LATIN_RATIO = 0.3
+# 模型在成稿第一行回的归档标记，例如「类型：meeting」
+TYPE_MARKER = "类型："
+_TYPE_MARKER_PATTERN = re.compile(rf"^\s*{TYPE_MARKER}\s*(?P<value>[^\s，。、]+)\s*$")
+_LABEL_TO_TYPE = {label: choice_id for choice_id, label in DOC_TYPE_LABELS.items()}
 
 
 def estimate_tokens(text: str) -> int:
@@ -80,6 +84,38 @@ def strip_code_fence(text: str) -> str:
 
 def _normalize_heading(value: str) -> str:
     return re.sub(r"[\s：:·、（）()【】\[\]]+", "", value)
+
+
+def strip_type_marker(markdown: str) -> str:
+    """去掉模型在开头回的「类型：xxx」归档标记行（成稿里不该有这一行）。
+
+    只删开头连续出现的标记行：正文中间若恰好出现同样的行，那是内容，不动它。
+    """
+
+    lines = markdown.splitlines()
+    while lines and (not lines[0].strip() or _TYPE_MARKER_PATTERN.match(lines[0])):
+        lines.pop(0)
+    return "\n".join(lines).strip()
+
+
+def extract_doc_type(markdown: str) -> tuple[str, str]:
+    """取模型判断的文档类型，返回（类型 id，去掉标记行后的正文）。
+
+    模型可能回 id（meeting）也可能回中文名（会议与访谈纪要）；认不出来就按
+    通用摘要归档——归档只影响列表归类，不该因为一个标记没写对就让整篇失败。
+    """
+
+    for line in markdown.splitlines()[:3]:
+        match = _TYPE_MARKER_PATTERN.match(line)
+        if not match:
+            continue
+        value = match.group("value")
+        if value in DOC_TYPE_LABELS:
+            return value, strip_type_marker(markdown)
+        if value in _LABEL_TO_TYPE:
+            return _LABEL_TO_TYPE[value], strip_type_marker(markdown)
+        break
+    return "general", strip_type_marker(markdown)
 
 
 def missing_sections(markdown: str, sections: Sequence[str]) -> list[str]:

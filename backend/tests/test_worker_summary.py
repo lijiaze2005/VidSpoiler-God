@@ -3,6 +3,7 @@ import json
 import pytest
 
 from app.application import worker as worker_module
+from app.application.summarization import SummaryResult
 from app.application.worker import LocalWorker
 from app.infrastructure.database import SessionLocal, init_database
 from app.infrastructure.deepseek import Completion, DeepSeekError
@@ -81,6 +82,23 @@ def test_summarize_stage_writes_document_and_timings(monkeypatch):
         assert "summarize" in timings
 
 
+def test_summarize_records_cumulative_token_usage(monkeypatch):
+    init_database()
+    provider = StubProvider(reply=GOOD_MARKDOWN)
+    monkeypatch.setattr(worker_module, "build_summary_client", lambda *_args, **_kwargs: provider)
+    with SessionLocal() as session:
+        job_id, document_id = _prepare_job(session)
+        LocalWorker()._summarize(
+            session, session.get(Job, job_id), session.get(Document, document_id)
+        )
+        job = session.get(Job, job_id)
+        assert job.prompt_tokens > 0
+        assert job.completion_tokens > 0
+        summary = session.get(SummaryDocument, job.summary_document_id)
+        assert job.prompt_tokens == summary.prompt_tokens
+        assert job.completion_tokens == summary.completion_tokens
+
+
 def test_summarize_uses_saved_options(monkeypatch):
     init_database()
     provider = StubProvider(reply=GOOD_MARKDOWN)
@@ -90,9 +108,10 @@ def test_summarize_uses_saved_options(monkeypatch):
         LocalWorker()._summarize(
             session, session.get(Job, job_id), session.get(Document, document_id)
         )
-        # 提示词用的是任务里存下来的选项：会议纪要 + 三个章节
+        # 提示词用的是任务里存下来的选项：人格是通用的（类型交给模型判断），
+        # 章节来自任务快照
         system, user = provider.calls[0]
-        assert "会议记录整理者" in system
+        assert system == "你是一名擅长把长视频浓缩成结构化文档的内容编辑"
         assert "## 行动项与待办" in user
 
 
@@ -137,3 +156,48 @@ def test_error_details_exposes_deepseek_code():
     )
     assert code == "SUMMARY_KEY_MISSING"
     assert message == "没配 Key"
+
+
+def test_smart_summary_persists_agent_trace_and_skips_duplicate_review(monkeypatch):
+    init_database()
+    provider = StubProvider(reply=GOOD_MARKDOWN)
+    result = SummaryResult(
+        markdown=GOOD_MARKDOWN,
+        html="<h2>一句话摘要</h2><p>正文</p>",
+        doc_type="meeting",
+        chunk_count=1,
+        prompt_tokens=10,
+        completion_tokens=5,
+        duration_seconds=1.0,
+        material="素材",
+        review_note="核对通过",
+        agent_verified=True,
+        agent_trace=(
+            {
+                "action": "inspect_video",
+                "label": "查看视频",
+                "detail": "看到 2 段转写",
+            },
+        ),
+        quality_report={"agent_mode": "smart", "fallback_used": False},
+        evidence_count=2,
+    )
+    monkeypatch.setattr(worker_module, "build_summary_client", lambda *_args, **_kwargs: provider)
+    monkeypatch.setattr(worker_module, "run_summary_agent", lambda *_args, **_kwargs: result)
+    monkeypatch.setattr(
+        worker_module.LocalWorker,
+        "_review",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("不应重复审稿")),
+    )
+    with SessionLocal() as session:
+        job_id, document_id = _prepare_job(session)
+        job = session.get(Job, job_id)
+        job.summary_agent_mode = "smart"
+        session.commit()
+        LocalWorker()._summarize(session, job, session.get(Document, document_id))
+        summary = session.get(SummaryDocument, job.summary_document_id)
+
+    assert summary is not None
+    assert summary.agent_mode == "smart"
+    assert summary.evidence_count == 2
+    assert "inspect_video" in summary.agent_trace

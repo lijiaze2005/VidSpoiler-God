@@ -158,14 +158,15 @@ def parse_media(html: str) -> KuaishouMedia:
     )
 
 
-def fetch_share_page(url: str) -> str:
+def fetch_share_page(url: str, user_agent: str | None = None) -> str:
     """读取分享页 HTML；短链由 HTTP 客户端自动跟随跳转。"""
 
+    headers = {**REQUEST_HEADERS, "User-Agent": user_agent} if user_agent else REQUEST_HEADERS
     try:
         with httpx.Client(
             timeout=REQUEST_TIMEOUT,
             follow_redirects=True,
-            headers=REQUEST_HEADERS,
+            headers=headers,
         ) as client:
             response = client.get(url)
             response.raise_for_status()
@@ -175,15 +176,15 @@ def fetch_share_page(url: str) -> str:
         raise KuaishouError("读取快手分享页失败，请检查网络后重试") from exc
 
 
-def resolve_media(url: str) -> KuaishouMedia:
-    return parse_media(fetch_share_page(url))
+def resolve_media(url: str, user_agent: str | None = None) -> KuaishouMedia:
+    return parse_media(fetch_share_page(url, user_agent))
 
 
-def _download(url: str, target: Path) -> None:
+def _download(url: str, target: Path, user_agent: str | None = None) -> None:
     with httpx.stream(
         "GET",
         url,
-        headers=REQUEST_HEADERS,
+        headers={**REQUEST_HEADERS, "User-Agent": user_agent} if user_agent else REQUEST_HEADERS,
         timeout=DOWNLOAD_TIMEOUT,
         follow_redirects=True,
     ) as response:
@@ -197,6 +198,7 @@ def download_media(
     url: str,
     workspace: Path,
     media: KuaishouMedia | None = None,
+    user_agent: str | None = None,
 ) -> Path:
     """下载视频文件；某个直链取不到时换下一个清晰度或 CDN。
 
@@ -204,14 +206,14 @@ def download_media(
     直接复用可以少请求一次分享页（也少一次被风控拦掉的机会）。
     """
 
-    resolved = media or resolve_media(url)
+    resolved = media or resolve_media(url, user_agent)
     workspace.mkdir(parents=True, exist_ok=True)
     target = workspace / "source.mp4"
     last_error: Exception | None = None
 
     for candidate in resolved.candidates:
         try:
-            _download(candidate, target)
+            _download(candidate, target, user_agent)
         except (httpx.HTTPError, OSError) as exc:
             last_error = exc
             target.unlink(missing_ok=True)

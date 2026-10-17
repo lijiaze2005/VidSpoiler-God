@@ -16,7 +16,7 @@ dist/
 build/
 *.spec
 # 打包配置是项目文件，需要入库
-!backend/文案工作台.spec
+!backend/VidSpoiler.spec
 
 # 数据库与本地配置
 *.db
@@ -45,6 +45,8 @@ Thumbs.db
 output/playwright/
 output/ui-redesign/
 .playwright-cli/
+# PDF/图片走查的中间产物（渲染出的 PNG、临时抽出的文本）
+tmp/
 
 # AI 协作过程记录：本地保留，不随仓库分发
 .planning/

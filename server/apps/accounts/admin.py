@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import secrets
-
-from django.contrib import admin, messages
+from django.contrib import admin
 from django.db.models import QuerySet
 from django.http import HttpRequest
 from django.utils import timezone
 
 from .forms import UserChangeForm, UserCreationForm
-from .models import AuthToken, QuotaMode, User
+from .models import DEFAULT_RESET_PASSWORD, AuthToken, QuotaMode, ResetState, User
 from .tokens import revoke_all
 
 
@@ -18,25 +16,27 @@ from .tokens import revoke_all
 class UserAdmin(admin.ModelAdmin):
     form = UserChangeForm
     add_form = UserCreationForm
-    ordering = ("-date_joined",)
     list_display = (
         "phone",
         "nickname",
         "is_active",
         "is_staff",
         "quota_state",
+        "reset_state",
         "date_joined",
         "last_login",
     )
-    list_filter = ("is_active", "is_staff", "quota_mode")
+    list_filter = ("is_active", "is_staff", "quota_mode", "reset_state")
     search_fields = ("phone", "nickname")
-    readonly_fields = ("last_login", "date_joined")
+    readonly_fields = ("last_login", "date_joined", "reset_requested_at", "reset_state")
     fieldsets = (
         (None, {"fields": ("phone", "password")}),
         ("资料", {"fields": ("nickname",)}),
         ("权限", {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")}),
         # 付费门：按账号开额度（有限/无限）。未开放就转写不了，和管理员后台的封禁是两件事。
         ("额度（转写门）", {"fields": ("quota_mode", "quota_minutes", "used_minutes")}),
+        # 忘记密码：用户申请了会显示「等待管理员重置」，用下面的动作重置后变成「管理员已重置」
+        ("忘记密码", {"fields": ("reset_state", "reset_requested_at")}),
         ("时间", {"fields": ("last_login", "date_joined")}),
     )
     add_fieldsets = (
@@ -51,6 +51,8 @@ class UserAdmin(admin.ModelAdmin):
         "reset_password",
         "revoke_tokens",
     )
+    # 「等待管理员重置」的账号排在最前面，方便一眼看到谁在等
+    ordering = ("-reset_requested_at", "-date_joined")
 
     @admin.display(description="额度")
     def quota_state(self, user: User) -> str:
@@ -93,19 +95,23 @@ class UserAdmin(admin.ModelAdmin):
         count = queryset.filter(is_active=False).update(is_active=True)
         self.message_user(request, f"已解封 {count} 个账号，用户可重新登录")
 
-    @admin.action(description="重置密码（生成一次性临时密码）")
+    @admin.action(description="重置密码（设为初始密码，用户登录后自行修改）")
     def reset_password(self, request: HttpRequest, queryset: QuerySet[User]) -> None:
-        lines: list[str] = []
+        count = 0
         for user in queryset:
-            raw = secrets.token_urlsafe(9)
-            user.set_password(raw)
-            user.save(update_fields=["password"])
+            user.set_password(DEFAULT_RESET_PASSWORD)
+            # 状态置成「已重置」：用户回登录页点「联系管理员重置密码」就能看到提示
+            user.reset_state = ResetState.DONE
+            user.reset_requested_at = timezone.now()
+            user.save(update_fields=["password", "reset_state", "reset_requested_at"])
             revoke_all(user)
-            lines.append(f"{user.phone} → {raw}")
-        # 临时密码只显示这一次：没有短信与邮箱，只能由管理员线下告知用户
-        messages.warning(
+            count += 1
+        # 初始密码是固定的，用户点一下「联系管理员重置密码」就能在界面上看到，不必由管理员转述
+        self.message_user(
             request,
-            "临时密码（只显示这一次，请立即线下告知用户）：" + "；".join(lines),
+            f"已把 {count} 个账号的密码重置为初始密码；"
+            "用户在登录页点「联系管理员重置密码」可以看到它，并需要自行改成新密码"
+            "（旧登录凭证已全部吊销）",
         )
 
     @admin.action(description="吊销全部登录凭证（强制重新登录）")

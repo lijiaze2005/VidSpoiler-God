@@ -19,9 +19,10 @@ import { FormEvent, useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { formatBytes } from '../lib/format'
 import { shortModelName } from '../lib/labels'
-import type { AppSettings, RecognitionModel, UpdatePackage, UpdateProgress, UpdateState } from '../types'
+import { keyHostLabel, summarySettingsPayload } from '../lib/summaryProvider'
+import type { AppSettings, RecognitionModel, SummaryProvider, UpdatePackage, UpdateProgress, UpdateState } from '../types'
 
-const defaults: AppSettings = { theme: 'system', default_model: '', prefer_subtitle: false, keep_media: false, storage_path: '', fallback_api_key_set: false, fallback_api_key_length: 0, deepseek_api_key_set: false, deepseek_api_key_length: 0, auto_check_update: true, ignored_version: '' }
+const defaults: AppSettings = { theme: 'system', default_model: '', prefer_subtitle: false, keep_media: false, storage_path: '', fallback_api_key_set: false, fallback_api_key_length: 0, deepseek_api_key_set: false, deepseek_api_key_length: 0, summary_provider: 'deepseek', summary_base_url: '', summary_model: '', summary_base_url_custom: false, summary_model_custom: false, auto_check_update: true, ignored_version: '' }
 
 /** 下载与校验都算「进行中」：这期间要持续轮询进度。 */
 function isRunning(progress: UpdateProgress | null) {
@@ -68,6 +69,20 @@ export function SettingsPage() {
   const [dsHint, setDsHint] = useState('')
   // 校验没过时提示用红色，避免「已保存」被误读成「能用」
   const [dsCheckFailed, setDsCheckFailed] = useState(false)
+  // 总结用的服务商：选谁就带出谁的接口地址与默认模型，用户不用记地址
+  const [providers, setProviders] = useState<SummaryProvider[]>([])
+  const [summaryProvider, setSummaryProvider] = useState(defaults.summary_provider)
+  const [summaryBaseUrl, setSummaryBaseUrl] = useState('')
+  const [summaryModel, setSummaryModel] = useState('')
+  // 只有用户手改过的地址与模型才写进库，否则继续跟随预设 / .env.local
+  const [baseUrlDirty, setBaseUrlDirty] = useState(false)
+  const [modelDirty, setModelDirty] = useState(false)
+  const [summarySaving, setSummarySaving] = useState(false)
+  // 服务商这一行的提示：保存成功与保存失败共用一行，颜色区分
+  const [summaryNote, setSummaryNote] = useState('')
+  const [summaryNoteError, setSummaryNoteError] = useState(false)
+  // 校验 Key 时接口顺手报回来的模型名，作为模型输入框的候选
+  const [summaryModels, setSummaryModels] = useState<string[]>([])
   // 版本与更新
   const [updates, setUpdates] = useState<UpdateState | null>(null)
   const [checking, setChecking] = useState(false)
@@ -77,6 +92,10 @@ export function SettingsPage() {
 
   const download = updates?.download ?? null
   const running = isRunning(download)
+  const currentProvider = providers.find((item) => item.id === summaryProvider) ?? null
+  // 自定义服务商没有预设：这两个输入框就是必填项，「恢复默认」也无从恢复
+  const providerHasPreset = Boolean(currentProvider?.base_url || currentProvider?.model)
+  const hasEndpointOverride = settings.summary_base_url_custom || settings.summary_model_custom
   // 下好的包以服务端的目录扫描为准：重开程序之后它还在
   const packageFile: UpdatePackage | null = updates?.package ?? null
   // 没有「发现新版本」块时的状态行；没有可说的内容时整行不渲染
@@ -92,8 +111,29 @@ export function SettingsPage() {
     publish(await api.updates())
   }, [publish])
 
+  /** 后端给的是「当前生效」的地址与模型；拿回来就清掉手改标记。 */
+  const applySummary = useCallback((payload: AppSettings) => {
+    setSummaryProvider(payload.summary_provider || defaults.summary_provider)
+    setSummaryBaseUrl(payload.summary_base_url)
+    setSummaryModel(payload.summary_model)
+    setBaseUrlDirty(false)
+    setModelDirty(false)
+  }, [])
+
   useEffect(() => {
-    api.settings().then(setSettings).catch((reason: Error) => setMessage(reason.message))
+    api.settings()
+      .then((payload) => {
+        setSettings(payload)
+        applySummary(payload)
+      })
+      .catch((reason: Error) => setMessage(reason.message))
+  }, [applySummary])
+
+  useEffect(() => {
+    // 读不到就退回：服务商下拉只显示已存的那一项，不影响下面的 Key
+    api.summaryProviders()
+      .then((catalog) => setProviders(catalog.providers))
+      .catch(() => undefined)
   }, [])
 
   useEffect(() => {
@@ -146,6 +186,20 @@ export function SettingsPage() {
     const payload: Partial<AppSettings> = { ...settings }
     delete payload.fallback_api_key
     delete payload.deepseek_api_key
+    delete payload.summary_key_check
+    // 地址与模型只在用户手改过时才发：没改过就继续跟随预设 / .env.local
+    delete payload.summary_base_url
+    delete payload.summary_model
+    Object.assign(
+      payload,
+      summarySettingsPayload({
+        providerId: summaryProvider,
+        baseUrl: summaryBaseUrl,
+        model: summaryModel,
+        baseUrlDirty,
+        modelDirty,
+      }),
+    )
     try {
       const saved = await api.updateSettings(payload)
       setSettings(saved)
@@ -188,15 +242,82 @@ export function SettingsPage() {
     }
   }
 
+  /** 换服务商：地址与模型跟着预设走（回到当前生效的那家则显示后端算出来的实际值）。 */
+  function changeProvider(providerId: string) {
+    setSummaryProvider(providerId)
+    const preset = providers.find((item) => item.id === providerId)
+    const effective = providerId === settings.summary_provider
+    setSummaryBaseUrl(effective ? settings.summary_base_url : preset?.base_url ?? '')
+    setSummaryModel(effective ? settings.summary_model : preset?.model ?? '')
+    setBaseUrlDirty(false)
+    setModelDirty(false)
+    setSummaryNote('')
+    setDsHint('')
+    setDsCheckFailed(false)
+  }
+
+  /** 保存服务商这一行；带 extra 时顺带保存其它字段（例如新填的 Key）。 */
+  async function saveSummaryRow(extra: Partial<AppSettings> = {}) {
+    const payload = {
+      ...summarySettingsPayload({
+        providerId: summaryProvider,
+        baseUrl: summaryBaseUrl,
+        model: summaryModel,
+        baseUrlDirty,
+        modelDirty,
+      }),
+      ...extra,
+    }
+    const saved = await api.updateSettings(payload)
+    setSettings(saved)
+    applySummary(saved)
+    return saved
+  }
+
+  async function saveSummary() {
+    setSummarySaving(true)
+    setSummaryNote('')
+    try {
+      await saveSummaryRow()
+      setSummaryNoteError(false)
+      setSummaryNote('服务商已保存')
+    } catch (reason) {
+      setSummaryNoteError(true)
+      setSummaryNote(reason instanceof Error ? reason.message : '保存失败')
+    } finally {
+      setSummarySaving(false)
+    }
+  }
+
+  /** 清掉手填的地址与模型，回到所选服务商的预设（默认服务商则回到 .env.local）。 */
+  async function resetSummaryEndpoint() {
+    setSummarySaving(true)
+    setSummaryNote('')
+    try {
+      const saved = await api.updateSettings({ summary_base_url: '', summary_model: '' })
+      setSettings(saved)
+      applySummary(saved)
+      setSummaryModels([])
+      setSummaryNoteError(false)
+      setSummaryNote('已回到服务商默认')
+    } catch (reason) {
+      setSummaryNoteError(true)
+      setSummaryNote(reason instanceof Error ? reason.message : '保存失败')
+    } finally {
+      setSummarySaving(false)
+    }
+  }
+
   async function confirmDsKey() {
     if (!dsKey.trim()) return
     setDsSaving(true)
     setDsHint('')
     try {
-      const saved = await api.updateSettings({ deepseek_api_key: dsKey.trim() })
-      setSettings(saved)
+      // 服务商和 Key 一起存：换一家再贴 Key 是最常见的顺序，分两次存会让校验用错地址
+      const saved = await saveSummaryRow({ deepseek_api_key: dsKey.trim() })
       setDsKey('')
-      const check = saved.deepseek_key_check
+      const check = saved.summary_key_check
+      if (check?.models?.length) setSummaryModels(check.models)
       if (check && !check.ok) {
         setDsCheckFailed(true)
         setDsHint(`已保存，但校验没过：${check.message}`)
@@ -223,6 +344,7 @@ export function SettingsPage() {
       setDsKey('')
       setDsHint('Key 已清除')
       setDsCheckFailed(false)
+      setSummaryModels([])
     } catch (reason) {
       setDsHint(reason instanceof Error ? reason.message : '清除失败')
     } finally {
@@ -235,9 +357,10 @@ export function SettingsPage() {
     setDsSaving(true)
     setDsHint('')
     try {
-      const result = await api.verifyDeepseekKey()
+      const result = await api.verifySummaryKey()
       setDsCheckFailed(!result.ok)
       setDsHint(result.message)
+      setSummaryModels(result.models ?? [])
     } catch (reason) {
       setDsCheckFailed(true)
       setDsHint(reason instanceof Error ? reason.message : '校验失败')
@@ -362,7 +485,7 @@ export function SettingsPage() {
         <section className="settings-section panel">
           <div className="settings-heading"><span><MonitorCog size={19} /></span><div><h2>任务偏好</h2><p>新建提取时的默认行为。</p></div></div>
           <div className="setting-row">
-            <span><label htmlFor="default-model"><strong>默认识别模型</strong></label><small>没有可用平台字幕时，默认使用这个模型；工作台可临时切换。</small></span>
+            <span><label htmlFor="default-model"><strong>默认识别模型</strong></label><small>（没有可用平台字幕时，默认使用这个模型；工作台可临时切换。）</small></span>
             <div className="setting-control">
               <select id="default-model" value={settings.default_model} disabled={modelsLoading || Boolean(modelsError)} aria-describedby={modelsError ? 'default-model-error' : undefined} onChange={(event) => setSettings({ ...settings, default_model: event.target.value })}>
                 {modelsLoading && <option value={settings.default_model}>正在读取模型…</option>}
@@ -375,11 +498,42 @@ export function SettingsPage() {
           </div>
         </section>
         <section className="settings-section panel">
-          <div className="settings-heading"><span><Sparkles size={19} /></span><div><h2>AI 总结（DeepSeek）</h2><p>提取完成后自动生成成稿用的模型 Key。</p></div></div>
+          <div className="settings-heading"><span><Sparkles size={19} /></span><div><h2>AI 总结</h2><p>提取完成后自动生成成稿用的模型服务。默认 DeepSeek，也可以换成别家兼容 OpenAI 协议的模型。</p></div></div>
           <div className="setting-row">
             <span>
-              <label htmlFor="deepseek-api-key"><strong>DeepSeek API Key</strong></label>
-              <small>到 <a href="https://platform.deepseek.com/" target="_blank" rel="noreferrer">platform.deepseek.com</a> 申请。Key 经 Windows 加密后只保存在本机，不会上传云端。</small>
+              <label htmlFor="summary-provider"><strong>模型服务商</strong></label>
+              <small>（{currentProvider?.hint || '换一家之后，下面填那家的 Key。'}）</small>
+            </span>
+            <div className="setting-control">
+              <div className="api-key-field">
+                <select
+                  id="summary-provider"
+                  value={summaryProvider}
+                  disabled={!providers.length || summarySaving}
+                  onChange={(event) => changeProvider(event.target.value)}
+                >
+                  {!providers.length && <option value={summaryProvider}>{summaryProvider}</option>}
+                  {providers.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                </select>
+                <button className="text-button" type="button" disabled={summarySaving || !providers.length} onClick={() => void saveSummary()}>
+                  {summarySaving ? '保存中' : '保存'}
+                </button>
+              </div>
+              {summaryNote && (
+                <small className={summaryNoteError ? 'field-hint error' : 'field-hint'} role={summaryNoteError ? 'alert' : undefined}>
+                  {summaryNote}
+                </small>
+              )}
+            </div>
+          </div>
+          <div className="setting-row">
+            <span>
+              <label htmlFor="deepseek-api-key"><strong>API Key</strong></label>
+              <small>
+                {currentProvider?.key_url
+                  ? <>（到 <a href={currentProvider.key_url} target="_blank" rel="noreferrer">{keyHostLabel(currentProvider.key_url)}</a> 申请。Key 经 Windows 加密后只保存在本机，不会上传云端。）</>
+                  : '（由你填写的网关提供 Key。Key 经 Windows 加密后只保存在本机，不会上传云端。）'}
+              </small>
             </span>
             <div className="setting-control">
               <div className="api-key-field">
@@ -388,12 +542,12 @@ export function SettingsPage() {
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder={settings.deepseek_api_key_set ? '•'.repeat(settings.deepseek_api_key_length) : '粘贴 sk-...'}
+                  placeholder={settings.deepseek_api_key_set ? '•'.repeat(settings.deepseek_api_key_length) : '粘贴 API Key'}
                   value={dsKey}
                   onChange={(event) => setDsKey(event.target.value)}
                 />
                 <button className="text-button" type="button" disabled={!dsKey.trim() || dsSaving} onClick={() => void confirmDsKey()}>
-                  {dsSaving ? '保存中' : '确认'}
+                  {dsSaving ? '保存中' : '保存并校验'}
                 </button>
                 {settings.deepseek_api_key_set && (
                   <button className="text-button" type="button" disabled={dsSaving} onClick={() => void clearDsKey()}>
@@ -411,13 +565,79 @@ export function SettingsPage() {
               </small>
             </div>
           </div>
+          <details className="settings-disclosure">
+            <summary>
+              <strong>高级：接口地址与模型</strong>
+              <small>（{providerHasPreset ? (hasEndpointOverride ? '已自定义' : '跟随默认') : '需手动填写'}）</small>
+            </summary>
+            <div className="setting-row">
+              <span>
+                <label htmlFor="summary-base-url"><strong>接口地址</strong></label>
+                <small>（{providerHasPreset ? '留空表示跟随服务商默认；自建网关一般写到 /v1 为止。' : '填兼容 OpenAI 协议的网关地址，一般写到 /v1 为止。'}）</small>
+              </span>
+              <div className="setting-control">
+                <div className="path-input">
+                  <input
+                    id="summary-base-url"
+                    type="text"
+                    spellCheck={false}
+                    placeholder={currentProvider?.base_url || 'https://example.com/v1'}
+                    value={summaryBaseUrl}
+                    onChange={(event) => {
+                      setSummaryBaseUrl(event.target.value)
+                      setBaseUrlDirty(true)
+                      setSummaryNote('')
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="setting-row">
+              <span>
+                <label htmlFor="summary-model"><strong>模型名</strong></label>
+                <small>
+                  （
+                  {summaryModels.length
+                    ? `接口报告了 ${summaryModels.length} 个可用模型，点输入框可以挑。`
+                    : providerHasPreset
+                      ? '留空表示用服务商的默认模型。'
+                      : '点「校验」取回可用模型，或填上网关要求的模型名。'}
+                  ）
+                </small>
+              </span>
+              <div className="setting-control">
+                <div className="path-input">
+                  <input
+                    id="summary-model"
+                    type="text"
+                    list="summary-model-options"
+                    spellCheck={false}
+                    placeholder={currentProvider?.model || '例如 gpt-4o-mini'}
+                    value={summaryModel}
+                    onChange={(event) => {
+                      setSummaryModel(event.target.value)
+                      setModelDirty(true)
+                    }}
+                  />
+                </div>
+                <datalist id="summary-model-options">
+                  {summaryModels.map((name) => <option key={name} value={name} />)}
+                </datalist>
+                {hasEndpointOverride && providerHasPreset && (
+                  <button className="text-button" type="button" disabled={summarySaving} onClick={() => void resetSummaryEndpoint()}>
+                    恢复默认
+                  </button>
+                )}
+              </div>
+            </div>
+          </details>
         </section>
         <section className="settings-section panel">
           <div className="settings-heading"><span><CloudDownload size={19} /></span><div><h2>兜底解析</h2><p>本机解析失败时的备用通道。</p></div></div>
           <div className="setting-row">
             <span>
               <label htmlFor="fallback-api-key"><strong>兜底解析接口 API Key</strong></label>
-              <small>自建解析和 yt-dlp 拿不到视频时（多为平台风控），改用第三方接口取无水印直链继续识别；视频号必须配置。可到 <a href="https://api-new.ifphp.com/" target="_blank" rel="noreferrer">api-new.ifphp.com</a> 注册获取。Key 加密保存在本机。</small>
+              <small>（自建解析和 yt-dlp 拿不到视频时，多是平台风控，改用第三方接口取无水印直链继续识别；视频号必须配置。可到 <a href="https://api-new.ifphp.com/" target="_blank" rel="noreferrer">api-new.ifphp.com</a> 注册获取。Key 加密保存在本机。）</small>
             </span>
             <div className="setting-control">
               <div className="api-key-field">
@@ -451,10 +671,10 @@ export function SettingsPage() {
           <div className="settings-heading"><span><HardDrive size={19} /></span><div><h2>本地存储</h2><p>当前版本由工作台统一管理文件位置。</p></div></div>
           <div className="storage-summary">
             <ShieldCheck size={20} />
-            <span><strong>文案和模型都保存在这台电脑上</strong><small>内容按账号分开存放：换账号登录看不到别人的东西。临时音视频默认在处理后清理。</small></span>
+            <span><strong>文案和模型都保存在这台电脑上</strong><small>（内容按账号分开存放：换账号登录看不到别人的东西。临时音视频默认在处理后清理。）</small></span>
           </div>
           <label className="toggle-row" htmlFor="keep-media">
-            <span><strong>保留原始音视频</strong><small>开启后可在编辑页对照收听，但会持续占用磁盘空间。</small></span>
+            <span><strong>保留原始音视频</strong><small>（开启后可在编辑页对照收听，但会持续占用磁盘空间。）</small></span>
             <input id="keep-media" type="checkbox" checked={settings.keep_media} onChange={(event) => setSettings({ ...settings, keep_media: event.target.checked })} />
             <span className="toggle" aria-hidden="true" />
           </label>
@@ -469,8 +689,10 @@ export function SettingsPage() {
             <span>
               <strong>当前版本</strong>
               <small>
-                {updates ? `v${updates.current_version} · ${updates.packaged ? '打包版（免安装）' : '开发模式'}` : '正在读取版本信息…'}
+                （
+                {updates ? `v${updates.current_version} · ${updates.packaged ? '免安装打包版' : '开发模式'}` : '正在读取版本信息…'}
                 {updates?.checked_at ? ` · 上次检查 ${checkedLabel(updates.checked_at)}` : ''}
+                ）
               </small>
             </span>
             <div className="setting-control">
@@ -485,7 +707,7 @@ export function SettingsPage() {
             <div className="update-block">
               <div className="update-head">
                 <strong>发现新版本 v{updates.latest.version}</strong>
-                <small>{publishedLabel(updates.latest.published_at)}</small>
+                <small>（{publishedLabel(updates.latest.published_at)}）</small>
               </div>
               {updates.latest.notes && (
                 <div className="update-notes">
@@ -558,7 +780,7 @@ export function SettingsPage() {
           )}
 
           <label className="toggle-row" htmlFor="auto-check-update">
-            <span><strong>启动时自动检查更新</strong><small>打开界面时查一次（超过 12 小时才会真的联网），也可以在「检查更新」里手动查。</small></span>
+            <span><strong>启动时自动检查更新</strong><small>（打开界面时查一次，超过 12 小时才会真的联网；也可以在「检查更新」里手动查。）</small></span>
             <input id="auto-check-update" type="checkbox" checked={settings.auto_check_update} onChange={(event) => void toggleAutoCheck(event.target.checked)} />
             <span className="toggle" aria-hidden="true" />
           </label>

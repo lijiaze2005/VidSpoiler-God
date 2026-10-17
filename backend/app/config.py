@@ -53,9 +53,26 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-chat"
     deepseek_base_url: str = "https://api.deepseek.com"
 
-    # 账号服务端（Django）的地址：本机开发指向本机的 8000，将来上线改成云主机地址
+    # 获取阶段卡住时，是否允许大模型接手挑下一步（工具在工具箱里，模型只做选择）。
+    # 关掉它就完全按本机规则表走，一次模型都不会调；开启时也只有「规则表没辙」的
+    # 任务才会问模型，且最多几步（见 app/application/fetch_agent.py 的 Handover）。
+    agent_handover: bool = True
+
+    # 平台要求凭据而本机又没有时，是否让程序自己开一次本机浏览器去取游客凭据。
+    # 关掉它就不会有任何窗口自己弹出来，缺凭据时直接给「去平台连接页获取」的提示。
+    agent_auto_credentials: bool = True
+
+    # 成稿之后是否让第二个模型审一遍（对照素材查「漏」和「编」，有问题就改一版）。
+    # 关掉它，总结就是写完即交付；开着时审稿失败也不会影响出稿，只记一笔。
+    agent_review: bool = True
+
+    # 旧版公网 Django 地址；客户端已切到 Supabase，保留字段兼容旧会话/旧配置
     server_base_url: str = "http://127.0.0.1:8000"
     server_timeout_seconds: float = 15.0
+    # Supabase：客户端直连 Auth/PostgREST；anon key 是公开 key，service_role 只在服务端
+    supabase_url: str = ""
+    supabase_anon_key: str = ""
+    supabase_timeout_seconds: float = 15.0
 
     model_config = SettingsConfigDict(
         env_prefix="VTW_",

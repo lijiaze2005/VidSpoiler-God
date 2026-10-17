@@ -864,7 +864,11 @@ def test_worker_uses_fallback_for_douyin_without_cookie(monkeypatch, tmp_path) -
 
 
 def test_worker_without_cookie_and_key_keeps_cookie_error(monkeypatch) -> None:
-    """既没配凭据也没配兜底 Key 时行为不变：错误码仍是 COOKIE_REQUIRED。"""
+    """既没配凭据也没配兜底 Key 时：错误码仍是 COOKIE_REQUIRED，并说清楚下一步怎么配。
+
+    自动获取访问权限失败（测试里不开浏览器）不改变错误码，只是把「去哪儿手动配」
+    写进提示，用户不用去猜。
+    """
 
     init_database()
     monkeypatch.setattr(worker_module, "read_fallback_api_key", lambda _session: None)
@@ -893,7 +897,8 @@ def test_worker_without_cookie_and_key_keeps_cookie_error(monkeypatch) -> None:
         assert job is not None
         assert job.status == "failed"
         assert job.error_code == "COOKIE_REQUIRED"
-        assert job.error_message == "抖音需要访问凭据才能解析"
+        assert "抖音需要访问凭据才能解析" in job.error_message
+        assert "平台连接" in job.error_message
 
 
 def test_worker_merges_fallback_failure_into_cookie_error(monkeypatch) -> None:

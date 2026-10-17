@@ -9,6 +9,54 @@ export interface Page<T> {
 }
 
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+export type SummaryAgentMode = 'standard' | 'smart'
+export type KnowledgeAgentMode = 'quick' | 'deep'
+
+export interface AgentTraceStep {
+  index: number
+  action: string
+  label: string
+  detail: string
+  reason?: string
+  from_model?: boolean
+}
+
+export interface AgentEvidence {
+  id: string
+  source_id: string
+  source_ref: string
+  title: string
+  platform: string
+  kind: string
+  text: string
+  timecode: string | null
+  confidence: number
+}
+
+export interface AgentQualityReport {
+  agent_mode?: SummaryAgentMode
+  evidence_count?: number
+  visual_evidence_count?: number
+  memory_used?: string[]
+  fallback_used?: boolean
+  review_note?: string
+  issues?: string[]
+  notes?: string[]
+}
+
+export interface AgentMemoryItem {
+  id: string
+  kind: 'preference' | 'fact' | 'risk' | 'decision' | string
+  scope: 'global' | 'document' | 'series' | string
+  scope_ref: string | null
+  content: string
+  source_document_id: string | null
+  confidence: number
+  status: 'candidate' | 'active' | string
+  use_count: number
+  last_used_at: string | null
+  created_at: string
+}
 
 export interface Job {
   id: string
@@ -33,6 +81,11 @@ export interface Job {
   error_message: string | null
   /** 这条任务生成的总结文档 id；还没生成或生成失败时为空。 */
   summary_id: string | null
+  /** standard = 原总结链路；smart = Agent 自主选工具 */
+  summary_agent_mode: SummaryAgentMode
+  /** 本次总结累计消耗；生成中随每次模型调用刷新。 */
+  prompt_tokens: number
+  completion_tokens: number
   /** 端到端剩余时间预估（秒）；任务已结束或算不出来时为空。 */
   remaining_seconds: number | null
   created_at: string
@@ -64,6 +117,14 @@ export interface JobBatchPreflight {
   summary_error: string | null
 }
 
+/** 提交任务时的合并设置：分别出稿，或合成一篇 / 并入已有总结。 */
+export interface MergeSummarySettings {
+  summary_mode: 'separate' | 'merge'
+  summary_title: string | null
+  summary_target_id: string | null
+  summary_output: 'new' | 'overwrite'
+}
+
 export interface JobBatch {
   id: string
   title: string
@@ -78,6 +139,22 @@ export interface JobBatch {
   failed_count: number
   cancelled_count: number
   parent_batch_id: string | null
+  /** separate = 每条各出一份；merge = 整批合成一篇。 */
+  summary_mode: 'separate' | 'merge'
+  /** 合并稿的名字（用户填的）；为空时后端按第一条视频推出来。 */
+  summary_title: string | null
+  /** none / pending / running / done / failed */
+  summary_status: 'none' | 'pending' | 'running' | 'done' | 'failed'
+  summary_progress: number
+  summary_message: string | null
+  /** 合并总结生成后的稿子 id。 */
+  summary_id: string | null
+  /** 合并总结的累计消耗；子任务的用量记在各自的 Job 上。 */
+  summary_prompt_tokens: number
+  summary_completion_tokens: number
+  summary_target_id: string | null
+  summary_output: 'new' | 'overwrite'
+  summary_agent_mode: SummaryAgentMode
   created_at: string
   updated_at: string
 }
@@ -233,13 +310,22 @@ export interface AppSettings {
   fallback_api_key_length: number
   /** 仅提交时使用：写入兜底解析的 API Key（空串表示清除）；读取设置时不会返回。 */
   fallback_api_key?: string
-  /** 保存 DeepSeek Key 时后端顺手做的校验结果（只在这一步返回） */
-  deepseek_key_check?: { ok: boolean; message: string } | null
-  /** DeepSeek（AI 总结）API Key 是否已配置；明文只写不读。 */
+  /** 保存总结 Key 时后端顺手做的校验结果（只在这一步返回） */
+  summary_key_check?: ApiKeyCheck | null
+  /** 总结用的服务商 id（见 /api/summary-providers），默认 deepseek。 */
+  summary_provider: string
+  /** 当前生效的接口地址：用户手填的优先，否则跟随服务商预设 / .env.local。 */
+  summary_base_url: string
+  /** 当前生效的模型名。 */
+  summary_model: string
+  /** 地址与模型是不是用户手填的（false 表示还能跟随预设 / 环境变量变化）。 */
+  summary_base_url_custom: boolean
+  summary_model_custom: boolean
+  /** 总结（AI 总结）API Key 是否已配置；明文只写不读。 */
   deepseek_api_key_set: boolean
   /** 已配置的 Key 长度（仅用于界面黑点占位，不回传明文）。 */
   deepseek_api_key_length: number
-  /** 仅提交时使用：写入 DeepSeek API Key（空串表示清除）；读取设置时不会返回。 */
+  /** 仅提交时使用：写入总结用的 API Key（空串表示清除）；读取设置时不会返回。 */
   deepseek_api_key?: string
   /** 启动时自动查一次新版本；关闭后连一次请求都不会发出去。 */
   auto_check_update: boolean
@@ -367,7 +453,6 @@ export interface SummaryOptionChoice {
 
 export interface SummaryOptionGroup {
   id:
-    | 'doc_type'
     | 'sections'
     | 'elements'
     | 'detail'
@@ -379,14 +464,15 @@ export interface SummaryOptionGroup {
   kind: 'single' | 'multi'
   choices: SummaryOptionChoice[]
   default: string[]
+  /** 非空表示这一组是两级选择：这些取值算「关」，其余算「开」（时间戳用） */
+  nested_off: string[]
 }
 
 export interface SummaryOptionCatalog {
   groups: SummaryOptionGroup[]
   defaults: Record<string, string | string[]>
-  /** 文档类型 → 默认章节骨架；换类型时界面据此重置章节。 */
-  default_sections: Record<string, string[]>
   labels: {
+    /** 文档类型由模型判断，这里只是归档口径的显示名。 */
     doc_type: Record<string, string>
     sections: Record<string, string>
     elements: Record<string, string>
@@ -395,7 +481,6 @@ export interface SummaryOptionCatalog {
 
 /** 提交任务或重新生成时传给后端的选项；字段名与后端一一对应。 */
 export interface SummaryOptions {
-  doc_type: string
   sections: string[]
   /** 呈现方式：数据表 / 待办清单 / 关键指标 / 术语表 / 常见问答 / 金句卡 / 章节小结 */
   elements: string[]
@@ -414,6 +499,34 @@ export interface SummaryStatus {
   /** .env.local 的绝对路径：没配 Key 时直接告诉用户去哪儿填。 */
   env_file: string
   message: string
+  /** 选中的服务商：界面上「总结由谁生成」跟着它变。 */
+  provider: string
+  provider_label: string
+  base_url: string
+  /** 申请 Key 的官方页面；自定义服务商为 null。 */
+  key_url: string | null
+}
+
+/** 一个服务商预设：选中后界面自动带出接口地址与默认模型。 */
+export interface SummaryProvider {
+  id: string
+  label: string
+  base_url: string
+  model: string
+  key_url: string | null
+  hint: string
+}
+
+export interface SummaryProviderCatalog {
+  default: string
+  providers: SummaryProvider[]
+}
+
+/** Key 校验结果；models 是接口顺手报回来的可用模型，给模型名做候选。 */
+export interface ApiKeyCheck {
+  ok: boolean
+  message: string
+  models?: string[]
 }
 
 /** 常用提示词：用户存下来的「补充要求」小抄，勾选即填回输入框。只存本机。 */
@@ -424,6 +537,73 @@ export interface PromptTemplate {
   use_count: number
   /** 为空表示还没用过；列表按它倒排，常用的一直在最上面。 */
   last_used_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** 知识询问的素材：总结稿或已提取文案的视频。 */
+export interface KnowledgeSource {
+  id: string
+  kind: 'summary' | 'video'
+  title: string
+  /** 总结稿 id 或文案 id。 */
+  ref: string
+  platform: string
+  source_count: number
+  word_count: number
+}
+
+export interface KnowledgeCitation {
+  source_id: string
+  title: string
+  kind: string
+  timecode: string | null
+}
+
+export interface KnowledgeStep {
+  label: string
+  detail: string
+}
+
+export interface KnowledgeAnswer {
+  answer: string
+  answer_html: string
+  sources: KnowledgeSource[]
+  citations: KnowledgeCitation[]
+  conflicts: string[]
+  review_note: string
+  steps: KnowledgeStep[]
+  prompt_tokens: number
+  completion_tokens: number
+  duration_seconds: number
+  rounds: number
+  agent_mode: KnowledgeAgentMode
+  evidence: AgentEvidence[]
+  memory_used: string[]
+  fallback_notes: string[]
+}
+
+export interface KnowledgePreflight {
+  estimated_prompt_tokens: number
+  estimated_completion_tokens: number
+  estimated_low_tokens: number
+  estimated_high_tokens: number
+  estimated_total_tokens: number
+  source_count: number
+  word_count: number
+  note: string
+}
+
+export interface KnowledgeTask {
+  id: string
+  status: 'queued' | 'running' | 'done' | 'failed'
+  progress: number
+  message: string
+  prompt_tokens: number
+  completion_tokens: number
+  steps: KnowledgeStep[]
+  result: KnowledgeAnswer | null
+  error_message: string | null
   created_at: string
   updated_at: string
 }
@@ -441,8 +621,24 @@ export interface SummaryDocument {
   duration_seconds: number
   error_code: string | null
   error_message: string | null
+  review_note: string | null
+  agent_mode: SummaryAgentMode
+  evidence_count: number
+  /** 1 = 单篇稿；>1 = 合并了多条视频。 */
+  source_count: number
+  /** 这篇稿来自哪条视频；合并稿取第一条素材。 */
+  source_title: string
+  platform: string
   created_at: string
   updated_at: string
+}
+
+export interface SummarySource {
+  document_id: string
+  title: string
+  platform: string
+  duration_seconds: number | null
+  word_count: number
 }
 
 export interface SummaryDetail extends SummaryDocument {
@@ -452,6 +648,11 @@ export interface SummaryDetail extends SummaryDocument {
   /** 来源文案的标题与平台，导出时写进页脚。 */
   document_title: string
   platform: string
+  sources: SummarySource[]
+  /** 覆盖式合并后留了上一版，可恢复。 */
+  has_previous_version: boolean
+  agent_trace: AgentTraceStep[]
+  quality_report: AgentQualityReport
 }
 
 /** 本机登录态：界面据此决定显示登录页还是主界面。 */
@@ -459,9 +660,9 @@ export interface AccountStatus {
   logged_in: boolean
   phone: string
   expires_at: string | null
-  /** 账号服务端地址（本机开发默认 http://127.0.0.1:8000）。 */
+  /** 当前账号后端地址；Supabase 改造后是 Supabase URL。 */
   server_base_url: string
-  /** 服务端是否可达：不可达时界面要给出可操作的提示。 */
+  /** Supabase 是否可达：不可达时界面要给出可操作的提示。 */
   server_reachable: boolean
 }
 
@@ -470,4 +671,12 @@ export interface AccountSession {
   phone: string
   nickname?: string
   expires_at: string | null
+}
+
+/** 忘记密码的进度：没注册过 / 已提交等管理员 / 管理员已重置。 */
+export type PasswordResetState = 'unknown' | 'requested' | 'done'
+
+export interface PasswordResetStatus {
+  state: PasswordResetState
+  detail: string
 }

@@ -18,8 +18,13 @@ class OptionGroup:
     kind: str  # "single" | "multi"
     choices: tuple[OptionChoice, ...]
     default: tuple[str, ...]
+    # 两级选择：这里列的取值算「关」，其余取值算「开」；开了之后再挑具体档位。
+    # 目前只有时间戳用得上（不显示 → 选了显示才问标关键点还是每段都标）。
+    nested_off: tuple[str, ...] = ()
 
 
+# 文档类型不再让用户选：模型读完内容自己判断，判断结果用来把握写法方向，
+# 也作为总结的归档口径（列表里的类型列、标题后缀、导出抬头）。
 DOC_TYPES = (
     OptionChoice("general", "通用视频摘要"),
     OptionChoice("meeting", "会议与访谈纪要", "会按议题整理，并提炼行动项"),
@@ -28,7 +33,6 @@ DOC_TYPES = (
     OptionChoice("review", "产品评测解读"),
     OptionChoice("shortform", "短视频口播整理"),
     OptionChoice("podcast", "播客对谈整理"),
-    OptionChoice("custom", "自由拼装", "完全按自选章节成文"),
 )
 
 SECTIONS = (
@@ -45,10 +49,12 @@ SECTIONS = (
     OptionChoice("takeaway", "总结与启发"),
 )
 
+# 详细程度是用户的选择：默认档（逐段详尽）完整保留，简档按用户要求压缩；
+# 都不规定具体字数——写多长交给模型按内容决定
 DETAILS = (
-    OptionChoice("brief", "一页速览", "约 500 字"),
-    OptionChoice("standard", "标准", "约 1200 字"),
-    OptionChoice("deep", "逐段详尽", "3000 字以上"),
+    OptionChoice("brief", "一页速览", "只留主干结论，细节可省"),
+    OptionChoice("standard", "标准", "保留主要内容与关键细节"),
+    OptionChoice("deep", "逐段详尽", "信息一条不落（默认）"),
 )
 
 TIMESTAMPS = (
@@ -93,23 +99,22 @@ ELEMENTS = (
 DEFAULT_ELEMENTS = ("table", "glossary", "faq", "quotes", "recap")
 MAX_CUSTOM_PROMPT = 500
 
-DEFAULT_SECTIONS: dict[str, tuple[str, ...]] = {
-    "general": ("summary", "background", "points", "takeaway"),
-    "meeting": ("summary", "background", "points", "actions", "takeaway"),
-    "course": ("summary", "background", "points", "cases", "glossary", "takeaway"),
-    "keynote": ("summary", "points", "quote", "takeaway"),
-    "review": ("summary", "background", "points", "evidence", "takeaway"),
-    "shortform": ("summary", "points", "quote"),
-    "podcast": ("summary", "timeline", "points", "quote", "takeaway"),
-    "custom": ("summary", "points"),
-}
+# 没有文档类型可挑之后，默认章节就是通用这一套；在乎的人自己去「章节积木」里勾
+DEFAULT_SECTIONS = ("summary", "background", "points", "takeaway")
 
 SUMMARY_OPTION_GROUPS = (
-    OptionGroup("doc_type", "文档类型", "single", DOC_TYPES, ("general",)),
-    OptionGroup("sections", "章节积木", "multi", SECTIONS, DEFAULT_SECTIONS["general"]),
+    OptionGroup("sections", "章节积木", "multi", SECTIONS, DEFAULT_SECTIONS),
     OptionGroup("elements", "呈现方式", "multi", ELEMENTS, DEFAULT_ELEMENTS),
-    OptionGroup("detail", "详细程度", "single", DETAILS, ("standard",)),
-    OptionGroup("timestamps", "时间戳", "single", TIMESTAMPS, ("key",)),
+    # 默认最详尽：默认行为是「完整保留全部内容」，用户想短可以自己往下选
+    OptionGroup("detail", "详细程度", "single", DETAILS, ("deep",)),
+    OptionGroup(
+        "timestamps",
+        "时间戳",
+        "single",
+        TIMESTAMPS,
+        ("key",),
+        nested_off=("off",),
+    ),
     OptionGroup("tone", "语气风格", "single", TONES, ("neutral",)),
     OptionGroup("language", "输出语言", "single", LANGUAGES, ("zh",)),
     OptionGroup("extras", "附加产出", "multi", EXTRAS, ()),
@@ -118,7 +123,7 @@ SUMMARY_OPTION_GROUPS = (
 SECTION_LABELS = {choice.id: choice.label for choice in SECTIONS}
 ELEMENT_LABELS = {choice.id: choice.label for choice in ELEMENTS}
 DOC_TYPE_LABELS = {choice.id: choice.label for choice in DOC_TYPES}
-_WORD_BUDGETS = {"brief": (300, 500), "standard": (800, 1500), "deep": (3000, 6000)}
+# 输出 token 上限是防跑飞的技术护栏，不是给模型的字数要求
 _OUTPUT_TOKENS = {"brief": 1500, "standard": 4000, "deep": 8000}
 
 
@@ -128,7 +133,6 @@ class SummaryOptionsError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class SummaryOptions:
-    doc_type: str
     sections: tuple[str, ...]
     elements: tuple[str, ...]
     detail: str
@@ -140,16 +144,11 @@ class SummaryOptions:
     custom_prompt: str = ""
 
     @property
-    def target_words(self) -> tuple[int, int]:
-        return _WORD_BUDGETS[self.detail]
-
-    @property
     def max_output_tokens(self) -> int:
         return _OUTPUT_TOKENS[self.detail]
 
     def as_dict(self) -> dict[str, object]:
         return {
-            "doc_type": self.doc_type,
             "sections": list(self.sections),
             "elements": list(self.elements),
             "detail": self.detail,
@@ -199,11 +198,10 @@ def _multi_values(payload: Mapping[str, object], group_id: str) -> tuple[str, ..
 
 def parse_summary_options(payload: Mapping[str, object] | None) -> SummaryOptions:
     data: Mapping[str, object] = payload or {}
-    doc_type = _single_value(data, "doc_type")
-    # 没给章节就按文档类型给默认骨架；给了但被清空也回落，避免生成一篇空文档
+    # 没给章节就用通用骨架；给了但被清空也回落，避免生成一篇空文档
     sections = (
         _multi_values(data, "sections") if data.get("sections") is not None else ()
-    ) or DEFAULT_SECTIONS[doc_type]
+    ) or DEFAULT_SECTIONS
     # 呈现方式可以全不选（那就是纯段落），所以这里不做回落
     elements = (
         _multi_values(data, "elements")
@@ -211,7 +209,6 @@ def parse_summary_options(payload: Mapping[str, object] | None) -> SummaryOption
         else DEFAULT_ELEMENTS
     )
     return SummaryOptions(
-        doc_type=doc_type,
         sections=sections,
         elements=elements,
         detail=_single_value(data, "detail"),
@@ -251,6 +248,8 @@ def options_catalog() -> dict[str, object]:
                     for choice in group.choices
                 ],
                 "default": list(group.default),
+                # 非空表示这一组是两级选择：这些取值算「关」，其余算「开」
+                "nested_off": list(group.nested_off),
             }
             for group in SUMMARY_OPTION_GROUPS
         ],
@@ -258,8 +257,8 @@ def options_catalog() -> dict[str, object]:
             group.id: group.default[0] if group.kind == "single" else list(group.default)
             for group in SUMMARY_OPTION_GROUPS
         },
-        "default_sections": {key: list(value) for key, value in DEFAULT_SECTIONS.items()},
         "labels": {
+            # 文档类型由模型判断，这里只做「归档口径」的显示名
             "doc_type": DOC_TYPE_LABELS,
             "sections": SECTION_LABELS,
             "elements": ELEMENT_LABELS,

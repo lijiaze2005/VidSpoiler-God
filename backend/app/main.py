@@ -14,10 +14,11 @@ from app.api.prompt_templates import router as prompt_templates_router
 from app.api.router import router
 from app.api.sync import router as sync_router
 from app.api.updates import router as updates_router
+from app.application.knowledge_tasks import resume_knowledge_tasks
 from app.application.sync_worker import sync_worker
 from app.application.worker import local_worker
 from app.config import settings
-from app.infrastructure.database import init_database
+from app.infrastructure.database import init_database, workspace_key
 
 
 def _configure_file_logging() -> None:
@@ -52,6 +53,7 @@ _configure_file_logging()
 async def lifespan(_app: FastAPI):
     init_database()
     if settings.worker_enabled:
+        resume_knowledge_tasks(workspace_key())
         local_worker.start()
         sync_worker.start()
     try:

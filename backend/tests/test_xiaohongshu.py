@@ -166,7 +166,7 @@ def test_resolve_media_flags_login_page(monkeypatch) -> None:
     monkeypatch.setattr(
         xiaohongshu,
         "fetch_share_page",
-        lambda url, cookies_file=None: (
+        lambda url, cookies_file=None, user_agent=None: (
             "<html></html>",
             "https://www.xiaohongshu.com/login?redirectPath=%2Fexplore%2Fabc",
         ),
@@ -189,7 +189,9 @@ def test_resolve_with_fallback_retries_as_guest(monkeypatch) -> None:
         candidates=["https://cdn.example/v.mp4"],
     )
 
-    def fake_resolve(url: str, cookies_file: Path | None = None) -> xiaohongshu.XiaohongshuMedia:
+    def fake_resolve(
+        url: str, cookies_file: Path | None = None, user_agent: str | None = None
+    ) -> xiaohongshu.XiaohongshuMedia:
         seen.append(cookies_file)
         if cookies_file is not None:
             raise xiaohongshu.XiaohongshuError("触发了小红书的风控拦截")
@@ -217,7 +219,7 @@ def test_download_media_reuses_resolved_media(monkeypatch, tmp_path: Path) -> No
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("不该重新解析")),
     )
 
-    def fake_download(url: str, target: Path) -> None:
+    def fake_download(url: str, target: Path, user_agent: str | None = None) -> None:
         downloaded.append(url)
         target.write_bytes(b"mp4")
 

@@ -43,6 +43,18 @@ def _env_list(name: str, default: str) -> list[str]:
 SECRET_KEY = os.getenv("VTW_SERVER_SECRET_KEY", "dev-only-secret-change-me")
 DEBUG = _env_bool("VTW_SERVER_DEBUG", True)
 ALLOWED_HOSTS = _env_list("VTW_SERVER_ALLOWED_HOSTS", "127.0.0.1,localhost")
+CSRF_TRUSTED_ORIGINS = _env_list("VTW_SERVER_CSRF_TRUSTED_ORIGINS", "")
+if _env_bool("VTW_SERVER_TRUST_PROXY", False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+if _env_bool("VTW_SERVER_HTTPS", False):
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+
+# 本地 Django 后台调用 Supabase Auth Admin API（封禁、重置密码）。
+# service_role 只放在这里，绝不下发到客户端。
+SUPABASE_URL = os.getenv("VTW_SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("VTW_SUPABASE_SERVICE_ROLE_KEY", "").strip()
+SUPABASE_ADMIN_TIMEOUT = float(os.getenv("VTW_SUPABASE_ADMIN_TIMEOUT", "15"))
 
 INSTALLED_APPS = [
     # simpleui 必须排在 django.contrib.admin 前面才生效
@@ -56,6 +68,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "apps.accounts",
     "apps.sync",
+    "apps.cloud",
 ]
 
 MIDDLEWARE = [
@@ -87,21 +100,57 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
-# 本地开发用 SQLite；部署时把连接串填进 VTW_SERVER_DATABASE_URL
+# 本地开发用 SQLite；填了 VTW_SERVER_DATABASE_URL 就用 Supabase/PostgreSQL。
+def _database_config(url: str) -> dict:
+    """解析连接串，并补上 Supabase Session Pooler 需要的 SSL 参数。"""
+
+    from urllib.parse import parse_qs, unquote
+
+    # 不用 urlparse：如果密码里带 []，标准解析器会把 [] 当成 IPv6 主机。
+    # 这里按最后一个 @ 分用户信息和 host，兼容未编码的方括号/冒号。
+    _scheme, separator, rest = url.partition("://")
+    if not separator:
+        raise ValueError("VTW_SERVER_DATABASE_URL 必须以 postgresql:// 开头")
+    userinfo, at, host_path = rest.rpartition("@")
+    if not at:
+        raise ValueError("VTW_SERVER_DATABASE_URL 缺少用户名或主机")
+    username, colon, password = userinfo.partition(":")
+    if not colon:
+        raise ValueError("VTW_SERVER_DATABASE_URL 缺少数据库密码")
+    host_port, slash, path_query = host_path.partition("/")
+    db_name, question, query_string = path_query.partition("?")
+    if host_port.startswith("["):
+        close = host_port.find("]")
+        host = host_port[1:close]
+        port = host_port[close + 2 :] if close >= 0 else ""
+    else:
+        host, _host_colon, port = host_port.partition(":")
+    if not host:
+        raise ValueError("VTW_SERVER_DATABASE_URL 缺少主机")
+    query = parse_qs(query_string)
+    sslmode = (
+        os.getenv("VTW_SERVER_DB_SSLMODE", "").strip()
+        or (query.get("sslmode") or ["require"])[0]
+    )
+    return {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": unquote(db_name) or "postgres",
+        "USER": unquote(username),
+        "PASSWORD": unquote(password),
+        "HOST": host,
+        "PORT": port or "5432",
+        "CONN_MAX_AGE": int(os.getenv("VTW_SERVER_DB_CONN_MAX_AGE", "600")),
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {
+            "sslmode": sslmode,
+            "connect_timeout": int(os.getenv("VTW_SERVER_DB_CONNECT_TIMEOUT", "10")),
+        },
+    }
+
+
 _database_url = os.getenv("VTW_SERVER_DATABASE_URL", "").strip()
 if _database_url:
-    DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql", "OPTIONS": {}}}
-    # 形如 postgres://user:pass@host:5432/dbname
-    from urllib.parse import urlparse
-
-    parsed = urlparse(_database_url)
-    DATABASES["default"].update(
-        NAME=parsed.path.lstrip("/"),
-        USER=parsed.username or "",
-        PASSWORD=parsed.password or "",
-        HOST=parsed.hostname or "",
-        PORT=str(parsed.port or 5432),
-    )
+    DATABASES = {"default": _database_config(_database_url)}
 else:
     DATABASES = {
         "default": {
@@ -151,7 +200,7 @@ SIGNUP_BONUS_MINUTES = int(os.getenv("VTW_SIGNUP_BONUS_MINUTES", "60"))
 (BASE_DIR / "var").mkdir(parents=True, exist_ok=True)
 
 # 后台主题：django-simpleui
-SIMPLEUI_HOME_TITLE = "视频总结助手"
+SIMPLEUI_HOME_TITLE = "VidSpoiler"
 SIMPLEUI_HOME_ICON = "fas fa-file-lines"
 # 关掉首页的「快速操作」与「版本信息」面板，后台只留业务菜单
 SIMPLEUI_HOME_QUICK = False
@@ -178,8 +227,16 @@ SIMPLEUI_CONFIG = {
             "name": "账号",
             "icon": "fas fa-user-shield",
             "models": [
-                {"name": "用户", "url": "/admin/accounts/user/", "icon": "fas fa-users"},
-                {"name": "登录凭证", "url": "/admin/accounts/authtoken/", "icon": "fas fa-key"},
+                {
+                    "name": "用户（Supabase）",
+                    "url": "/admin/cloud/cloudprofile/",
+                    "icon": "fas fa-users",
+                },
+                {
+                    "name": "管理员账号",
+                    "url": "/admin/accounts/user/",
+                    "icon": "fas fa-user-gear",
+                },
             ],
         },
         {
@@ -188,12 +245,12 @@ SIMPLEUI_CONFIG = {
             "models": [
                 {
                     "name": "文案（云端副本）",
-                    "url": "/admin/sync/clouddocument/",
+                    "url": "/admin/cloud/clouddocument/",
                     "icon": "fas fa-file-lines",
                 },
                 {
                     "name": "总结文档（云端副本）",
-                    "url": "/admin/sync/cloudsummary/",
+                    "url": "/admin/cloud/cloudsummary/",
                     "icon": "fas fa-file-signature",
                 },
             ],
@@ -202,7 +259,11 @@ SIMPLEUI_CONFIG = {
             "name": "同步记录",
             "icon": "fas fa-rotate",
             "models": [
-                {"name": "同步记录", "url": "/admin/sync/synclog/", "icon": "fas fa-list-check"},
+                {
+                    "name": "同步记录",
+                    "url": "/admin/cloud/synclog/",
+                    "icon": "fas fa-list-check",
+                },
             ],
         },
     ],

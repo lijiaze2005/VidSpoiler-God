@@ -83,19 +83,20 @@ def dispose_engines() -> None:
     _sessionmakers.clear()
 
 
-def SessionLocal() -> Session:
+def SessionLocal(key: str | None = None) -> Session:
     """当前账号数据空间的会话。
 
     以前这里是个写死连接的 sessionmaker；现在按「当前登录的账号」现取，
-    调用方的写法没变——切账号就是换一份库。
+    调用方的写法没变——切账号就是换一份库。后台线程可以显式传入创建任务时的
+    空间名，避免用户中途退出/换号后读到另一个账号的库。
     """
 
-    key = workspace_key()
-    cache_key = str(workspace_dir(key))
+    space = key or workspace_key()
+    cache_key = str(workspace_dir(space))
     if cache_key not in _sessionmakers:
         # 和 engine_for 一样按目录全路径做键，避免数据目录换了还拿旧连接
         _sessionmakers[cache_key] = sessionmaker(
-            bind=engine_for(key), expire_on_commit=False, class_=Session
+            bind=engine_for(space), expire_on_commit=False, class_=Session
         )
     return _sessionmakers[cache_key]()
 
@@ -114,8 +115,32 @@ _LATER_COLUMNS: dict[str, dict[str, str]] = {
         "summary_options": "TEXT",
         "summary_document_id": "VARCHAR(36)",
         "stage_timings": "TEXT",
+        # 合并/命名：这条任务生成总结时用的稿名、要并入的已有总结与输出方式
+        "summary_title": "VARCHAR(300)",
+        "summary_target_id": "VARCHAR(36)",
+        "summary_output": "VARCHAR(16) DEFAULT 'new'",
+        "summary_source_ids": "TEXT",
+        # 总结过程中累计消耗；每次模型调用返回后更新
+        "prompt_tokens": "INTEGER DEFAULT 0",
+        "completion_tokens": "INTEGER DEFAULT 0",
+        # 总结生成方式：standard = 原链路；smart = Agent 自主选工具
+        "summary_agent_mode": "VARCHAR(16) DEFAULT 'standard'",
         # 付费门：这次用量有没有报给服务端（空 = 还没报）
         "usage_reported_at": "DATETIME",
+    },
+    "job_batches": {
+        # 整批合并成一篇总结时，总结这一步挂在批次上而不是某条子任务上
+        "summary_mode": "VARCHAR(16) DEFAULT 'separate'",
+        "summary_title": "VARCHAR(300)",
+        "summary_target_id": "VARCHAR(36)",
+        "summary_output": "VARCHAR(16) DEFAULT 'new'",
+        "summary_status": "VARCHAR(16) DEFAULT 'none'",
+        "summary_progress": "INTEGER DEFAULT 0",
+        "summary_message": "VARCHAR(500)",
+        "summary_document_id": "VARCHAR(36)",
+        "summary_prompt_tokens": "INTEGER DEFAULT 0",
+        "summary_completion_tokens": "INTEGER DEFAULT 0",
+        "summary_agent_mode": "VARCHAR(16) DEFAULT 'standard'",
     },
     # 来源作品的元信息：作者、作品介绍、封面图文件名（封面存在数据目录的 covers/ 下）
     "documents": {
@@ -135,6 +160,12 @@ _LATER_COLUMNS: dict[str, dict[str, str]] = {
     "summary_documents": {
         "synced_at": "DATETIME",
         "remote_updated_at": "DATETIME",
+        # 质量门的一句话结论：老库里没有这一列，补上时留空即可
+        "review_note": "TEXT",
+        "agent_mode": "VARCHAR(16) DEFAULT 'standard'",
+        "agent_trace": "TEXT DEFAULT '[]'",
+        "quality_report": "TEXT DEFAULT '{}'",
+        "evidence_count": "INTEGER DEFAULT 0",
     },
 }
 
@@ -185,6 +216,23 @@ def _backfill_document_source_kind() -> None:
         )
 
 
+def _backfill_summary_sources() -> None:
+    """老库里的总结稿补一条素材关系。
+
+    以前一份总结只对应一条文案，关系就是 `summary_documents.document_id`。新增
+    `summary_sources` 之后，合并稿要靠它记录「这一篇覆盖了哪几条视频」；历史稿也
+    补上一行，列表里的「来源数」与删除文案时的保护逻辑才有统一口径。
+    """
+
+    with current_engine().begin() as connection:
+        connection.exec_driver_sql(
+            "INSERT OR IGNORE INTO summary_sources "
+            "(summary_id, document_id, position, created_at) "
+            "SELECT id, document_id, 1, CURRENT_TIMESTAMP FROM summary_documents "
+            "WHERE document_id IS NOT NULL"
+        )
+
+
 def init_database() -> None:
     """建好当前数据空间：首次进某个账号时现建表，并补上后加的列。"""
 
@@ -193,6 +241,7 @@ def init_database() -> None:
     Base.metadata.create_all(current_engine())
     _add_missing_columns()
     _backfill_document_source_kind()
+    _backfill_summary_sources()
 
 
 def get_session() -> Generator[Session, None, None]:

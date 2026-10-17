@@ -1,16 +1,19 @@
-import { ArrowRight, CircleCheck, Cpu, FileText, FileUp, Link2, ListPlus, LoaderCircle, Plug, Rocket, ShieldCheck, Sparkles, TriangleAlert } from 'lucide-react'
+import { ArrowRight, CircleCheck, Cpu, FileText, FileUp, Link2, ListPlus, LoaderCircle, Plug, Rocket, ShieldCheck, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 
 import { BatchExecution } from '../components/BatchExecution'
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal'
+import { MergeSummaryPanel } from '../components/MergeSummaryPanel'
+import { PixelWaiter } from '../components/PixelWaiter'
 import { SummaryPreviewModal } from '../components/SummaryPreviewModal'
 import { TaskExecution } from '../components/TaskExecution'
 import { api } from '../lib/api'
 import { SummaryOptionsPanel } from '../components/SummaryOptionsPanel'
 import { jobDisplayTitle } from '../lib/jobDisplay'
+import { emptyMergeChoice, mergePayload, type MergeChoice } from '../lib/mergeSummary'
 import { defaultSummaryOptions, loadSummaryCatalog } from '../lib/summaryCatalog'
-import type { Connector, SummaryDocument, SummaryOptionCatalog, SummaryOptions, SummaryStatus } from '../types'
+import type { Connector, SummaryAgentMode, SummaryDocument, SummaryOptionCatalog, SummaryOptions, SummaryStatus } from '../types'
 import { isRunningBatch } from '../lib/jobBatch'
 import { shortModelName } from '../lib/labels'
 import type { DocumentTitle, Job, JobBatch, JobBatchDetail, JobBatchPreflight, ModelCatalog, RecognitionModel } from '../types'
@@ -42,7 +45,11 @@ function modelSubtitle(model: RecognitionModel) {
 }
 
 export function WorkbenchPage() {
-  const [captureMode, setCaptureMode] = useState<'single' | 'batch'>('single')
+  const [searchParams] = useSearchParams()
+  // 任务队列的「去批量提取」会带 ?mode=batch 过来，进来就停在批量模式
+  const [captureMode, setCaptureMode] = useState<'single' | 'batch'>(
+    searchParams.get('mode') === 'batch' ? 'batch' : 'single',
+  )
   const [source, setSource] = useState('')
   const [batchSource, setBatchSource] = useState('')
   const [batchPreflight, setBatchPreflight] = useState<JobBatchPreflight | null>(null)
@@ -74,18 +81,28 @@ export function WorkbenchPage() {
   const [recentBatches, setRecentBatches] = useState<JobBatch[]>([])
   // 当前展示的批次详情：批量执行时右栏要逐条显示子任务，只有 id 看不到每条的状态
   const [batchDetail, setBatchDetail] = useState<JobBatchDetail | null>(null)
+  const [retryingSummary, setRetryingSummary] = useState(false)
   // 总结是必做步骤：提交前就把要求勾好，提取完成会自动生成总结文档
   const [summaryCatalog, setSummaryCatalog] = useState<SummaryOptionCatalog | null>(null)
   const [summaryCatalogError, setSummaryCatalogError] = useState('')
   const [summaryOptions, setSummaryOptions] = useState<SummaryOptions>(() => defaultSummaryOptions(null))
+  // 标准 = 原总结链路；智能 = Agent 自己决定查看证据、记忆、写作与核对
+  const [summaryAgentMode, setSummaryAgentMode] = useState<SummaryAgentMode>('standard')
+  // 总结方式：分别出稿 / 整批合成一篇 / 并入之前的总结
+  const [mergeChoice, setMergeChoice] = useState<MergeChoice>(() => emptyMergeChoice())
   const [summaryStatus, setSummaryStatus] = useState<SummaryStatus | null>(null)
   const [singleEstimate, setSingleEstimate] = useState<{ total: number; high: number; tokens: number } | null>(null)
   // 预估只跟「详细程度」有关；用 ref 拿最新选项，避免在补充要求里打字就触发一轮预检请求
   const optionsRef = useRef(summaryOptions)
+  const mergeRef = useRef(mergeChoice)
   useEffect(() => {
     optionsRef.current = summaryOptions
   }, [summaryOptions])
+  useEffect(() => {
+    mergeRef.current = mergeChoice
+  }, [mergeChoice])
   const fileInput = useRef<HTMLInputElement>(null)
+  const sourceInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     let active = true
@@ -151,13 +168,28 @@ export function WorkbenchPage() {
     const timer = window.setTimeout(() => {
       setPreflighting(true)
       setPreflightError('')
-      void api.preflightBatch(sources, optionsRef.current)
+      void api.preflightBatch(
+        sources,
+        optionsRef.current,
+        mergePayload('batch', mergeRef.current),
+        summaryAgentMode,
+      )
         .then((result) => active && setBatchPreflight(result))
         .catch((reason: Error) => active && setPreflightError(reason.message))
         .finally(() => active && setPreflighting(false))
     }, 350)
     return () => { active = false; window.clearTimeout(timer) }
-  }, [batchSource, captureMode, summaryOptions.detail, summaryOptions.doc_type])
+  }, [
+    batchSource,
+    captureMode,
+    summaryOptions.detail,
+    summaryOptions.sections,
+    summaryAgentMode,
+    mergeChoice.mode,
+    mergeChoice.title,
+    mergeChoice.target?.id,
+    mergeChoice.output,
+  ])
 
   // 单条模式也先问一次预检：提交前就能给出粗估耗时与 token 量
   useEffect(() => {
@@ -167,7 +199,12 @@ export function WorkbenchPage() {
     if (!value) return
     let active = true
     const timer = window.setTimeout(() => {
-      void api.preflightBatch([value], optionsRef.current)
+      void api.preflightBatch(
+        [value],
+        optionsRef.current,
+        mergePayload('single', mergeRef.current),
+        summaryAgentMode,
+      )
         .then((result) => {
           if (!active) return
           setSingleEstimate({
@@ -179,7 +216,16 @@ export function WorkbenchPage() {
         .catch(() => active && setSingleEstimate(null))
     }, 700)
     return () => { active = false; window.clearTimeout(timer) }
-  }, [captureMode, source, summaryOptions.detail, summaryOptions.doc_type])
+  }, [
+    captureMode,
+    source,
+    summaryOptions.detail,
+    summaryOptions.sections,
+    summaryAgentMode,
+    mergeChoice.title,
+    mergeChoice.target?.id,
+    mergeChoice.output,
+  ])
 
   function selectCaptureMode(next: 'single' | 'batch') {
     setCaptureMode(next)
@@ -295,13 +341,15 @@ export function WorkbenchPage() {
     return modelId.startsWith('faster-whisper') ? 'accurate' : 'fast'
   }
 
-  // 没配 DeepSeek Key 时提交必然失败，直接把入口拦住并说清去哪儿填
+  // 没配总结用的 Key 时提交必然失败，直接把入口拦住并说清去哪儿填
   const summaryBlocked = summaryStatus !== null && !summaryStatus.ready
+  // 用户可以在设置里换服务商，提示里要说出实际是哪一家
+  const summaryLabel = summaryStatus?.provider_label || '所选的模型服务'
 
   function confirmSummaryPrivacy() {
     if (window.localStorage.getItem('vtw:summary-privacy') === 'yes') return true
     const ok = window.confirm(
-      '总结文档由 DeepSeek 生成：这次的转写稿文本会发送给该服务。\n音视频、Cookie 与平台凭据仍然只留在本机。\n\n继续提交？',
+      `总结文档由 ${summaryLabel} 生成：这次的转写稿文本会发送给该服务。\n音视频、Cookie 与平台凭据仍然只留在本机。\n\n继续提交？`,
     )
     if (ok) window.localStorage.setItem('vtw:summary-privacy', 'yes')
     return ok
@@ -334,13 +382,20 @@ export function WorkbenchPage() {
           prefer_subtitle: preferSubtitle,
           client_request_id: crypto.randomUUID(),
           summary_options: summaryOptions,
+          summary_agent_mode: summaryAgentMode,
+          ...mergePayload('batch', mergeChoice),
         })
         setJobs((current) => [...created.jobs, ...current].slice(0, 4))
         setFocusedJobId(created.jobs[0]?.id ?? '')
         setBatchSource('')
         setBatchPreflight(null)
         setCreatedBatchId(created.id)
-        setNotice(`已创建批次，共 ${created.total_count} 条链接。`)
+        setNotice(
+          created.summary_mode === 'merge'
+            ? `已创建批次，共 ${created.total_count} 条链接；全部提取完成后会合成一篇总结。`
+            : `已创建批次，共 ${created.total_count} 条链接。`,
+        )
+        setMergeChoice(emptyMergeChoice())
         return
       }
       const created = await api.createJob({
@@ -350,11 +405,18 @@ export function WorkbenchPage() {
         model_id: modelId || null,
         prefer_subtitle: preferSubtitle,
         summary_options: summaryOptions,
+        summary_agent_mode: summaryAgentMode,
+        ...mergePayload('single', mergeChoice),
       })
       setJobs((current) => [created, ...current].slice(0, 4))
       setFocusedJobId(created.id)
       setSource('')
-      setNotice('已加入队列，完成后会自动归档到文案库。')
+      setNotice(
+        mergeChoice.target
+          ? `已加入队列，完成后会并入《${mergeChoice.target.title}》。`
+          : '已加入队列，完成后会自动归档到文案库。',
+      )
+      setMergeChoice(emptyMergeChoice())
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '创建任务失败，请稍后重试')
     } finally {
@@ -376,10 +438,13 @@ export function WorkbenchPage() {
         modelId || null,
         preferSubtitle,
         summaryOptions,
+        mergePayload('single', mergeChoice),
+        summaryAgentMode,
       )
       setJobs((current) => [created, ...current].slice(0, 4))
       setFocusedJobId(created.id)
       setNotice(`“${file.name}”已加入队列。`)
+      setMergeChoice(emptyMergeChoice())
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '导入失败，请确认文件可用')
     } finally {
@@ -405,6 +470,16 @@ export function WorkbenchPage() {
     setSummaryRefresh((value) => value + 1)
   }, [current])
 
+  // 整批合并出来的稿子不在任何一条子任务上，只能从批次详情里发现
+  const announcedBatchSummary = useRef('')
+  useEffect(() => {
+    if (!batchDetail || batchDetail.summary_status !== 'done' || !batchDetail.summary_id) return
+    if (announcedBatchSummary.current === batchDetail.id) return
+    announcedBatchSummary.current = batchDetail.id
+    setSummaryPreviewId(batchDetail.summary_id)
+    setSummaryRefresh((value) => value + 1)
+  }, [batchDetail])
+
   useEffect(() => {
     let active = true
     api
@@ -429,11 +504,24 @@ export function WorkbenchPage() {
     }
   }
 
+  async function retryMergedSummary() {
+    if (!batchDetail) return
+    setRetryingSummary(true)
+    setError('')
+    try {
+      setBatchDetail(await api.retryBatchSummary(batchDetail.id))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '重试合并总结失败，请稍后再试')
+    } finally {
+      setRetryingSummary(false)
+    }
+  }
+
   return (
     <div className="page workbench-page">
       <header className="page-header hero-header">
         <div>
-          <h1>不想看完整视频？一键剧透成稿</h1>
+          <h1>不想看完整视频？一键剧透，化身精美文稿</h1>
           <p>粘贴链接或导入本地文件，AI 自动抓取字幕、语音识别并生成总结，全程在你这台电脑完成。</p>
         </div>
         <div className="local-chip"><ShieldCheck size={16} /> 纯本地处理</div>
@@ -475,9 +563,8 @@ export function WorkbenchPage() {
         <div className="workbench-main">
       <section className="capture-card" aria-labelledby="capture-title">
         <div className="capture-heading">
-          <span className="capture-icon"><Link2 size={20} /></span>
           <div>
-            <h2 id="capture-title">新建项目</h2>
+            <h2 id="capture-title">视频总结</h2>
             <p>支持 B站、抖音、快手、小红书、视频号的链接或分享文案，也可以导入本地音视频文件</p>
           </div>
         </div>
@@ -502,15 +589,15 @@ export function WorkbenchPage() {
             <ListPlus size={16} /> 批量提取
           </button>
         </div>
-        {/* Key 状态只是个提醒，不是核心组件：做成小胶囊贴在切换器右侧，点它去设置 */}
+        {/* Key 状态只是个提醒，不是核心组件：做成小方块贴在切换器右侧，点它去设置 */}
         {summaryStatus && (
           <Link
             className={summaryBlocked ? 'key-chip needs' : 'key-chip ok'}
             to="/settings"
             title={
               summaryBlocked
-                ? '还没有配置 DeepSeek API Key，点这里去设置'
-                : '已配置 DeepSeek API Key（只加密保存在本机），点这里可修改'
+                ? `还没有配置 ${summaryLabel} API Key，点这里去设置`
+                : `已配置 ${summaryLabel} API Key（只加密保存在本机），点这里可修改`
             }
           >
             {summaryBlocked ? <TriangleAlert size={13} /> : <CircleCheck size={13} />}
@@ -525,15 +612,33 @@ export function WorkbenchPage() {
               <div className="source-input-wrap">
                 {/* 用 text 而不是 url：App 里复制出来的整段分享文案含中文，
                     浏览器的 url 校验会直接拦下提交；链接由后端从文案里提取。 */}
-                <input
-                  id="source-url"
-                  type="text"
-                  value={source}
-                  onChange={(event) => setSource(event.target.value)}
-                  placeholder="粘贴 B站、抖音、快手、小红书、视频号链接或分享文案"
-                  autoComplete="off"
-                  required
-                />
+                <div className="source-input-field">
+                  <input
+                    id="source-url"
+                    ref={sourceInput}
+                    type="text"
+                    value={source}
+                    onChange={(event) => setSource(event.target.value)}
+                    placeholder="粘贴 B站、抖音、快手、小红书、视频号链接或分享文案"
+                    autoComplete="off"
+                    required
+                  />
+                  {/* 有内容才出现：一键清空，不用一行行退格 */}
+                  {source && (
+                    <button
+                      className="input-clear"
+                      type="button"
+                      onClick={() => {
+                        setSource('')
+                        sourceInput.current?.focus()
+                      }}
+                      aria-label="清空输入框"
+                      title="清空"
+                    >
+                      <X size={16} strokeWidth={2.4} />
+                    </button>
+                  )}
+                </div>
                 <button className="primary-button" type="submit" disabled={submitting || summaryBlocked || !source.trim()}>
                   {submitting ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}
                   {submitting ? '正在提交' : '开始提取'}
@@ -584,6 +689,50 @@ export function WorkbenchPage() {
               )}
             </div>
           )}
+          <div className="agent-mode-panel">
+            <div className="agent-mode-head">
+              <div>
+                <strong>生成方式</strong>
+                <small>同一条视频，可以选择更稳妥或更自主的处理方式。</small>
+              </div>
+            </div>
+            <div className="agent-mode-options" role="radiogroup" aria-label="总结生成方式">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={summaryAgentMode === 'standard'}
+                className={summaryAgentMode === 'standard' ? 'agent-mode-option active' : 'agent-mode-option'}
+                onClick={() => setSummaryAgentMode('standard')}
+                disabled={submitting || uploading}
+              >
+                <strong>标准生成</strong>
+                <small>按你选好的章节和格式写作，完成后检查遗漏和偏离。</small>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={summaryAgentMode === 'smart'}
+                className={summaryAgentMode === 'smart' ? 'agent-mode-option active' : 'agent-mode-option'}
+                onClick={() => setSummaryAgentMode('smart')}
+                disabled={submitting || uploading}
+              >
+                <span className="agent-mode-option-title">智能 Agent</span>
+                <small>自己决定查哪些视频内容、是否参考已确认的偏好，并在交付前核对。</small>
+              </button>
+            </div>
+            {summaryAgentMode === 'smart' && (
+              <p className="agent-mode-note">
+                本地视频会尝试识别画面文字；在线视频主要读取语音内容。识别不到画面时会自动改用文字完成。
+              </p>
+            )}
+          </div>
+
+          <MergeSummaryPanel
+            batchMode={captureMode === 'batch'}
+            value={mergeChoice}
+            onChange={setMergeChoice}
+            disabled={submitting || uploading}
+          />
           <SummaryOptionsPanel
             value={summaryOptions}
             onChange={setSummaryOptions}
@@ -591,6 +740,7 @@ export function WorkbenchPage() {
             error={summaryCatalogError}
             estimate={estimateText}
             disabled={submitting || uploading}
+            attention={captureMode === 'single' ? Boolean(source.trim()) : Boolean(batchSource.trim())}
           />
           <div className="capture-options">
             <details className="model-picker-disclosure">
@@ -649,9 +799,9 @@ export function WorkbenchPage() {
               <span className="toggle" aria-hidden="true" />
             </label>
             <small>
-              {preferSubtitle
-                ? '有字幕就直接读取（含 B站 AI 字幕），不下载音轨转写，速度最快；代价是这类字幕没有标点，文案按一行一句展示。'
-                : `已关闭：跳过平台字幕，始终用 ${modelId ? shortModelName(models.find((item) => item.id === modelId)?.name ?? '') : '所选模型'} 重新转写，文案自带标点和分段。`}
+              （{preferSubtitle
+                ? '有字幕就直接读取，B 站的 AI 字幕也算，不下载音轨转写，速度最快；代价是这类字幕没有标点，文案按一行一句展示。'
+                : `已关闭：跳过平台字幕，始终用 ${modelId ? shortModelName(models.find((item) => item.id === modelId)?.name ?? '') : '所选模型'} 重新转写，文案自带标点和分段。`}）
             </small>
           </div>
           {missingModels.length > 0 && (
@@ -713,7 +863,7 @@ export function WorkbenchPage() {
         </section>
         </div>
 
-        <section className="panel task-panel">
+        <section className={`panel task-panel${current || batchDetail ? '' : ' is-empty'}`}>
           <div className="section-heading">
             <div>
               <h2>任务执行</h2>
@@ -728,17 +878,23 @@ export function WorkbenchPage() {
               batch={batchDetail}
               titles={titles}
               onOpenDocument={setDocPreviewId}
+              onOpenSummary={setSummaryPreviewId}
+              onRetrySummary={() => void retryMergedSummary()}
+              retryingSummary={retryingSummary}
             />
           ) : current ? (
             <TaskExecution
               job={current}
               title={jobDisplayTitle(current, titles)}
-        onOpenSummary={setSummaryPreviewId}
+              onOpenSummary={setSummaryPreviewId}
               onOpenDocument={setDocPreviewId}
               onRetry={retryJob}
             />
           ) : (
-            <div className="compact-empty"><span>没有正在执行的任务</span><p>提交提取后，这里会实时显示每一步进度。</p></div>
+            <>
+              <PixelWaiter />
+              <div className="compact-empty"><span>没有正在执行的任务</span><p>提交提取后，这里会实时显示每一步进度。</p></div>
+            </>
           )}
         </section>
       </div>

@@ -401,25 +401,27 @@ export function EditorPage() {
       {(actionError || actionMessage) && <div className={`editor-feedback ${actionError ? 'error' : 'success'}`} role={actionError ? 'alert' : 'status'}>{actionError || actionMessage}</div>}
       <div className="editor-workspace">
         <aside className="editor-source-panel">
-          {/* 封面文件可能已被清理：加载失败直接收起，不留破图框 */}
-          {document.has_cover && (
-            <img
-              className="source-cover"
-              src={api.coverUrl(document.id)}
-              alt=""
-              onError={(event) => { event.currentTarget.style.display = 'none' }}
-            />
-          )}
-          <div className="source-details">
-            <span>来源</span>
-            <a href={document.source_type === 'url' ? document.source_value : undefined} target="_blank" rel="noreferrer" title={document.source_value}>{document.source_value}</a>
-            <button className="source-copy" type="button" onClick={() => void copySource()}><Copy size={13} /> {copiedSource ? '已复制' : '复制链接'}</button>
-            <dl>
-              {document.uploader && <div className="source-uploader"><dt>作者</dt><dd title={document.uploader}>{document.uploader}</dd></div>}
-              {typeof document.duration_seconds === 'number' && <div className="source-duration"><dt>时长</dt><dd>{duration(document.duration_seconds)}</dd></div>}
-              <div><dt>字数</dt><dd>{wordCount}</dd></div>
-              <div><dt>分段</dt><dd>{document.segments.length}</dd></div>
-            </dl>
+          <div className="source-head">
+            {/* 封面文件可能已被清理：加载失败直接收起，不留破图框 */}
+            {document.has_cover && (
+              <img
+                className="source-cover"
+                src={api.coverUrl(document.id)}
+                alt=""
+                onError={(event) => { event.currentTarget.style.display = 'none' }}
+              />
+            )}
+            <div className="source-details">
+              <span>来源</span>
+              <a href={document.source_type === 'url' ? document.source_value : undefined} target="_blank" rel="noreferrer" title={document.source_value}>{document.source_value}</a>
+              <button className="source-copy" type="button" onClick={() => void copySource()}><Copy size={13} /> {copiedSource ? '已复制' : '复制链接'}</button>
+              <dl>
+                {document.uploader && <div className="source-uploader"><dt>作者</dt><dd title={document.uploader}>{document.uploader}</dd></div>}
+                {typeof document.duration_seconds === 'number' && <div className="source-duration"><dt>时长</dt><dd>{duration(document.duration_seconds)}</dd></div>}
+                <div><dt>字数</dt><dd>{wordCount}</dd></div>
+                <div><dt>分段</dt><dd>{document.segments.length}</dd></div>
+              </dl>
+            </div>
           </div>
           {description && (
             <div className="source-description">
@@ -476,7 +478,7 @@ export function EditorPage() {
                       {timecode(segment.start_ms)}
                     </button>
                     <span className="segment-node" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
-                    <textarea value={segment.text} rows={1} onChange={(event) => { const segments = document.segments.map((item) => item.id === segment.id ? { ...item, text: event.target.value } : item); setDocument({ ...document, segments }); setSaved(false) }} onBlur={() => { if (!saved) void save({ silent: true }) }} aria-label={`第 ${index + 1} 段文案`} />
+                    <textarea value={segment.text} rows={2} onChange={(event) => { const segments = document.segments.map((item) => item.id === segment.id ? { ...item, text: event.target.value } : item); setDocument({ ...document, segments }); setSaved(false) }} onBlur={() => { if (!saved) void save({ silent: true }) }} aria-label={`第 ${index + 1} 段文案`} />
                     {edited && (
                       <button className="segment-revert" type="button" onClick={() => revertSegment(segment)} title="恢复识别原文" aria-label={`恢复第 ${index + 1} 段的识别原文`}>
                         <RotateCcw size={13} />
@@ -493,6 +495,7 @@ export function EditorPage() {
               ) : (
                 <textarea
                   className="fulltext-paragraph fulltext-whole"
+                  rows={18}
                   value={wholeDraft ?? wholeText}
                   onChange={(event) => {
                     setWholeDraft(event.target.value)

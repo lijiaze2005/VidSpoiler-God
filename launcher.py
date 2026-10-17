@@ -59,7 +59,7 @@ def main() -> int:
     open_browser = "--no-browser" not in sys.argv
 
     if health_check():
-        print("文案工作台已经在运行，正在打开浏览器……")
+        print("VidSpoiler 已经在运行，正在打开浏览器……")
         if open_browser:
             webbrowser.open(APP_URL)
         return 0
@@ -76,7 +76,7 @@ def main() -> int:
         "--app-dir",
         str(BACKEND),
     ]
-    print("正在启动文案工作台，请稍候……")
+    print("正在启动 VidSpoiler，请稍候……")
     process = subprocess.Popen(command, cwd=ROOT)
 
     try:
@@ -86,7 +86,7 @@ def main() -> int:
                 return process.returncode or 1
             if health_check():
                 print(f"启动成功：{APP_URL}")
-                print("请保留此窗口。关闭窗口或按 Ctrl+C 可停止文案工作台。")
+                print("请保留此窗口。关闭窗口或按 Ctrl+C 可停止 VidSpoiler。")
                 if open_browser:
                     webbrowser.open(APP_URL)
                 return process.wait()
@@ -95,7 +95,7 @@ def main() -> int:
         print("[错误] 本地服务启动超时")
         return 1
     except KeyboardInterrupt:
-        print("\n正在停止文案工作台……")
+        print("\n正在停止 VidSpoiler……")
         return 0
     finally:
         stop_process(process)

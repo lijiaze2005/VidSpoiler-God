@@ -34,7 +34,7 @@ def _seed_summary() -> str:
             document_id=document.id,
             title="示例视频 · 会议与访谈纪要",
             doc_type="meeting",
-            options=json.dumps({"doc_type": "meeting"}, ensure_ascii=False),
+            options=json.dumps({"sections": ["summary", "points"]}, ensure_ascii=False),
             status="ready",
             content_html="<h2>一句话摘要</h2><p>内容</p>",
             content_markdown="## 一句话摘要\n内容",
@@ -46,8 +46,11 @@ def _seed_summary() -> str:
 
 def test_summary_options_endpoint_lists_groups():
     payload = client.get("/api/summary-options").json()
-    assert [group["id"] for group in payload["groups"]][:2] == ["doc_type", "sections"]
-    assert payload["defaults"]["doc_type"] == "general"
+    ids = [group["id"] for group in payload["groups"]]
+    assert ids[:2] == ["sections", "elements"]
+    # 文档类型不再是用户选项，但归档用的显示名还在
+    assert "doc_type" not in ids
+    assert payload["labels"]["doc_type"]["meeting"] == "会议与访谈纪要"
 
 
 def test_summary_status_reports_env_file():
@@ -62,11 +65,11 @@ def test_job_creation_rejects_bad_options():
         json={
             "source_type": "url",
             "source": "https://www.bilibili.com/video/BV1xx411c7mD",
-            "summary_options": {"doc_type": "not-a-type"},
+            "summary_options": {"detail": "not-a-detail"},
         },
     )
     assert response.status_code == 422
-    assert "doc_type" in response.text
+    assert "detail" in response.text
 
 
 def test_job_creation_stores_option_snapshot():
@@ -75,7 +78,7 @@ def test_job_creation_stores_option_snapshot():
         json={
             "source_type": "url",
             "source": "https://www.bilibili.com/video/BV1xx411c7mD",
-            "summary_options": {"doc_type": "course", "detail": "deep"},
+            "summary_options": {"sections": ["summary", "glossary"], "detail": "deep"},
         },
     )
     assert response.status_code == 201
@@ -85,9 +88,10 @@ def test_job_creation_stores_option_snapshot():
         from app.infrastructure.models import Job
 
         snapshot = json.loads(session.get(Job, job_id).summary_options)
-    assert snapshot["doc_type"] == "course"
     assert snapshot["detail"] == "deep"
-    # 章节跟着文档类型走，快照里存的是最终骨架
+    # 文档类型由模型判断，快照里不再有它
+    assert "doc_type" not in snapshot
+    # 用户勾的章节照旧存快照
     assert "glossary" in snapshot["sections"]
 
 
@@ -118,7 +122,9 @@ def test_summaries_list_and_detail():
     assert any(item["id"] == summary_id for item in listing["items"])
     detail = client.get(f"/api/summaries/{summary_id}").json()
     assert detail["content_html"].startswith("<h2>")
-    assert detail["options"]["doc_type"] == "meeting"
+    # 类型存在总结自己身上（模型判断出来的归档口径），选项快照里没有它
+    assert detail["doc_type"] == "meeting"
+    assert "doc_type" not in detail["options"]
     assert detail["document_title"] == "示例视频"
     assert detail["platform"] == "bilibili"
 
@@ -135,6 +141,10 @@ def test_summary_content_and_title_update():
     assert "改写" in updated.json()["content_markdown"]
     renamed = client.put(f"/api/summaries/{summary_id}", json={"title": "新标题"})
     assert renamed.json()["title"] == "新标题"
+    # 名字两边的空白不写进库；只有空白的名字直接拒绝，别把标题改成一片空
+    trimmed = client.put(f"/api/summaries/{summary_id}", json={"title": "  带空格的名字  "})
+    assert trimmed.json()["title"] == "带空格的名字"
+    assert client.put(f"/api/summaries/{summary_id}", json={"title": "   "}).status_code == 422
 
 
 def test_summary_search_and_filter():
@@ -160,7 +170,7 @@ def test_regenerate_creates_queued_summary_job():
     summary_id = _seed_summary()
     response = client.post(
         f"/api/summaries/{summary_id}/regenerate",
-        json={"summary_options": {"doc_type": "course", "detail": "deep"}},
+        json={"summary_options": {"sections": ["summary", "points"], "detail": "deep"}},
     )
     assert response.status_code == 201
     payload = response.json()

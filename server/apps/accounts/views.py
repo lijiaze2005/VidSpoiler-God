@@ -3,22 +3,25 @@ from __future__ import annotations
 from typing import ClassVar
 
 from django.contrib.auth import authenticate
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import User
+from .models import DEFAULT_RESET_PASSWORD, ResetState, User
 from .serializers import (
     LoginSerializer,
     PasswordChangeSerializer,
+    PasswordResetRequestSerializer,
     QuotaCheckSerializer,
     QuotaSpendSerializer,
     RegisterSerializer,
+    SelfServicePasswordChangeSerializer,
     session_payload,
 )
-from .tokens import issue_token, revoke_others, revoke_token
+from .tokens import issue_token, revoke_all, revoke_others, revoke_token
 
 
 class HealthView(APIView):
@@ -113,6 +116,82 @@ class PasswordChangeView(APIView):
         # 改完密码把别的设备踢下线，只保留当前这一张
         revoke_others(user, keep=getattr(request, "auth", None))
         return Response({"detail": "密码已更新，其它设备需要重新登录"})
+
+
+class PasswordResetRequestView(APIView):
+    """登录页「联系管理员重置密码」：提交申请，并把当前进度报给用户。
+
+    一个接口管两件事，是因为用户在界面上只按一次「提交」：第一次进来是申请
+    （none → requested），管理员重置过之后再进来就是看结果（done）。
+    """
+
+    permission_classes: ClassVar[list[type]] = [AllowAny]
+    authentication_classes: ClassVar[list[type]] = []
+
+    def post(self, request: Request) -> Response:
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = User.objects.filter(phone=serializer.validated_data["phone"]).first()
+        if user is None:
+            return Response(
+                {
+                    "state": "unknown",
+                    "detail": "这个手机号还没有注册过，请检查号码，或先去注册一个账号",
+                }
+            )
+        if user.reset_state == ResetState.DONE:
+            return Response(
+                {
+                    "state": "done",
+                    "detail": (
+                        "已重置密码：管理员已把你的密码重置为初始密码 "
+                        f"{DEFAULT_RESET_PASSWORD}，请用它登录后立即修改成你自己的新密码"
+                    ),
+                }
+            )
+        if user.reset_state != ResetState.REQUESTED:
+            user.reset_state = ResetState.REQUESTED
+            user.reset_requested_at = timezone.now()
+            user.save(update_fields=["reset_state", "reset_requested_at"])
+        return Response(
+            {
+                "state": "requested",
+                "detail": (
+                    "已提交重置申请，请等待管理员重置。重置后的初始密码是 "
+                    f"{DEFAULT_RESET_PASSWORD}，登录后请立即修改成你自己的新密码"
+                ),
+            }
+        )
+
+
+class SelfServicePasswordChangeView(APIView):
+    """登录页自助改密码：凭手机号 + 原密码，不需要登录态。"""
+
+    permission_classes: ClassVar[list[type]] = [AllowAny]
+    authentication_classes: ClassVar[list[type]] = []
+
+    def post(self, request: Request) -> Response:
+        serializer = SelfServicePasswordChangeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = User.objects.filter(phone=serializer.validated_data["phone"]).first()
+        if user is not None and not user.is_active:
+            return Response(
+                {"detail": "账号已被停用，请联系管理员"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        # 不区分「号码没注册」和「原密码不对」：和登录接口一个口径，不给枚举账号留口子
+        if user is None or not user.check_password(serializer.validated_data["old_password"]):
+            return Response(
+                {"detail": "手机号或原密码不正确"}, status=status.HTTP_400_BAD_REQUEST
+            )
+        user.set_password(serializer.validated_data["new_password"])
+        # 改完密码，"等待重置 / 已重置"这件事就结束了
+        user.reset_state = ResetState.NONE
+        user.reset_requested_at = None
+        user.save(update_fields=["password", "reset_state", "reset_requested_at"])
+        # 这时候用户还没登录，本机也没有凭证可留，所以把该账号的凭证全部吊销
+        revoke_all(user)
+        return Response({"detail": "密码已更新，请用新密码登录"})
 
 
 def _device_label(request: Request) -> str:

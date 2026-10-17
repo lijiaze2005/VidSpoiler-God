@@ -2,7 +2,7 @@
 
 B站、抖音、小红书共用这一层；平台专属能力（例如 B站的免登录字幕接口）留在各自模块。
 需要登录态的平台由调用方传入 Cookie 临时文件，本模块不读取、不保存凭据。
-解析结果在同一个任务内会被下载环节复用（见 `_remember_resolution`）。
+解析结果在同一个任务内会被下载环节复用（见 `remember_resolution`）。
 """
 
 from __future__ import annotations
@@ -37,6 +37,19 @@ PLATFORM_LABELS: dict[str, str] = {
     "xiaohongshu": "小红书",
     "wechat": "视频号",
 }
+
+# 「换一版 UA 再试」用的身份：Android Chrome。小红书与快手默认走 iPhone Safari，
+# 抖音那条链路（yt-dlp）默认是桌面 UA——换过来都算换了个身份再试一次。
+ALT_MOBILE_UA = (
+    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/118.0.0.0 Mobile Safari/537.36"
+)
+
+
+def ua_headers(user_agent: str | None) -> dict[str, str] | None:
+    """把指定的 UA 包成请求头；没指定就返回 None（用各平台自己的默认 UA）。"""
+
+    return {"User-Agent": user_agent} if user_agent else None
 
 # 平台要求登录态时的下载器提示。抖音这一条最典型：
 # "Fresh cookies (not necessarily logged in) are needed"。
@@ -136,7 +149,7 @@ def _follow_redirect(url: str, headers: dict[str, str] | None = None) -> str | N
     return final if final.startswith("http") else None
 
 
-def _normalize_douyin(url: str) -> str:
+def _normalize_douyin(url: str, user_agent: str | None = None) -> str:
     modal = DOUYIN_MODAL_ID.search(url)
     if modal:
         return DOUYIN_VIDEO_URL.format(modal.group(1))
@@ -150,17 +163,21 @@ def _normalize_douyin(url: str) -> str:
 
     # 分享短链（v.douyin.com/xxx）本身没有作品 id：先本地跳转拿到作品地址，
     # 跳不动就原样交给下载器自己处理
-    resolved = _follow_redirect(url)
+    resolved = _follow_redirect(url, ua_headers(user_agent))
     if resolved:
-        return _normalize_douyin(resolved)
+        return _normalize_douyin(resolved, user_agent)
     return url
 
 
-def _normalize_xiaohongshu(url: str, cookies_file: Path | None = None) -> str:
+def _normalize_xiaohongshu(
+    url: str, cookies_file: Path | None = None, user_agent: str | None = None
+) -> str:
     if not XHS_SHORT_LINK.match(url):
         return url
     # 移动 UA 即可跟随跳转（桌面 UA 才会被 302 到登录页）；配了凭据一并带上
-    resolved = _follow_redirect(url, xiaohongshu.request_headers(cookies_file))
+    resolved = _follow_redirect(
+        url, xiaohongshu.request_headers(cookies_file, user_agent)
+    )
     if resolved and "/login" in resolved:
         raise CookieInvalidError(
             "跟随小红书分享短链时被要求登录：当前访问凭据已失效，"
@@ -169,7 +186,12 @@ def _normalize_xiaohongshu(url: str, cookies_file: Path | None = None) -> str:
     return resolved or url
 
 
-def normalize_url(url: str, platform: str, cookies_file: Path | None = None) -> str:
+def normalize_url(
+    url: str,
+    platform: str,
+    cookies_file: Path | None = None,
+    user_agent: str | None = None,
+) -> str:
     """把平台的各种链接形式归一成下载器认得的作品地址。
 
     抖音只认 `/video/<id>`，网页版复制出来的却多是带 `modal_id` 的页面地址；
@@ -177,9 +199,9 @@ def normalize_url(url: str, platform: str, cookies_file: Path | None = None) -> 
     """
 
     if platform == "douyin":
-        return _normalize_douyin(url)
+        return _normalize_douyin(url, user_agent)
     if platform == "xiaohongshu":
-        return _normalize_xiaohongshu(url, cookies_file)
+        return _normalize_xiaohongshu(url, cookies_file, user_agent)
     return url
 
 
@@ -221,6 +243,7 @@ def run_ytdlp(
     args: list[str],
     timeout: int = 300,
     cookies_file: Path | None = None,
+    user_agent: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """调用 yt-dlp；两种运行方式返回同样的 `CompletedProcess`，调用方无需区分。
 
@@ -230,7 +253,7 @@ def run_ytdlp(
       因此在同一进程里调用 yt-dlp 的命令行入口。
     """
 
-    common = _ytdlp_common_args(cookies_file)
+    common = _ytdlp_common_args(cookies_file, user_agent)
     if getattr(sys, "frozen", False):
         return _run_ytdlp_in_process([*common, *args])
 
@@ -251,7 +274,9 @@ def run_ytdlp(
         raise PlatformError("请求平台超时，请检查网络后重试") from exc
 
 
-def _ytdlp_common_args(cookies_file: Path | None) -> list[str]:
+def _ytdlp_common_args(
+    cookies_file: Path | None, user_agent: str | None = None
+) -> list[str]:
     """所有 yt-dlp 调用共用的参数：Cookie 与自带 FFmpeg 的位置。
 
     打包版把 FFmpeg 放在资源目录里，PATH 上并不存在，而 yt-dlp 合并音视频或转换
@@ -259,6 +284,8 @@ def _ytdlp_common_args(cookies_file: Path | None) -> list[str]:
     """
 
     common = ["--cookies", str(cookies_file)] if cookies_file is not None else []
+    if user_agent:
+        common += ["--user-agent", user_agent]
     if getattr(sys, "frozen", False):
         ffmpeg = find_tool("ffmpeg")
         if ffmpeg:
@@ -308,7 +335,9 @@ _resolve_cache: dict[tuple[str, str], tuple[float, object]] = {}
 _resolve_lock = threading.Lock()
 
 
-def _remember_resolution(platform: str, url: str, media: object) -> None:
+def remember_resolution(platform: str, url: str, media: object) -> None:
+    """记住刚解析到的平台结果，供同一任务的下载环节复用（少请求一次平台）。"""
+
     key = (platform, url)
     with _resolve_lock:
         _resolve_cache[key] = (time.monotonic(), media)
@@ -332,25 +361,38 @@ def _cached_resolution(platform: str, url: str, expected: type[_MediaT]) -> _Med
     return value if isinstance(value, expected) else None
 
 
-def _resolve_kuaishou(url: str) -> MediaInfo:
+def _resolve_kuaishou(url: str, user_agent: str | None = None) -> MediaInfo:
     """快手不走下载器：它既然没有 extractor，就直接读平台自己的分享页。"""
 
     try:
-        media = kuaishou.resolve_media(url)
+        media = kuaishou.resolve_media(url, user_agent)
     except kuaishou.KuaishouError as exc:
         raise PlatformError(str(exc)) from exc
-    _remember_resolution("kuaishou", url, media)
+    remember_resolution("kuaishou", url, media)
     return media.to_media_info()
 
 
-def _resolve_xiaohongshu(url: str, cookies_file: Path | None = None) -> MediaInfo:
+def _resolve_xiaohongshu(
+    url: str, cookies_file: Path | None = None, user_agent: str | None = None
+) -> MediaInfo:
     """小红书解析：HTTP 读分享页（配了凭据就带登录态）；被风控时回退本机浏览器抓取。"""
 
     try:
-        media = xiaohongshu.resolve_with_fallback(url, cookies_file)
+        media = xiaohongshu.resolve_with_fallback(url, cookies_file, user_agent)
     except xiaohongshu.XiaohongshuError as exc:
         raise PlatformError(str(exc)) from exc
-    _remember_resolution("xiaohongshu", url, media)
+    remember_resolution("xiaohongshu", url, media)
+    return media.to_media_info()
+
+
+def remember_xiaohongshu_note(url: str, note: dict) -> MediaInfo:
+    """把浏览器读回来的笔记数据登记成解析结果，供下载环节直接复用。"""
+
+    try:
+        media = xiaohongshu.parse_note({"noteData": {"data": {"noteData": note}}})
+    except xiaohongshu.XiaohongshuError as exc:
+        raise PlatformError(str(exc)) from exc
+    remember_resolution("xiaohongshu", url, media)
     return media.to_media_info()
 
 
@@ -358,15 +400,16 @@ def resolve_video(
     url: str,
     platform: str,
     cookies_file: Path | None = None,
+    user_agent: str | None = None,
 ) -> MediaInfo:
     if platform == "kuaishou":
-        return _resolve_kuaishou(url)
+        return _resolve_kuaishou(url, user_agent)
 
     if platform == "xiaohongshu":
         # 自己解析优先（零依赖、快，配了 Cookie 就带登录态）；失败且用户配了 Cookie
         # 时退回下载器，让下载器那套重试逻辑再兜一次
         try:
-            return _resolve_xiaohongshu(url, cookies_file)
+            return _resolve_xiaohongshu(url, cookies_file, user_agent)
         except PlatformError:
             if cookies_file is None:
                 raise
@@ -376,10 +419,11 @@ def resolve_video(
             "--dump-single-json",
             "--no-playlist",
             "--no-warnings",
-            normalize_url(url, platform, cookies_file),
+            normalize_url(url, platform, cookies_file, user_agent),
         ],
         timeout=120,
         cookies_file=cookies_file,
+        user_agent=user_agent,
     )
     if result.returncode != 0:
         raise classify_error(_last_error(result), platform, has_cookie=cookies_file is not None)
@@ -448,13 +492,17 @@ def download_audio_source(
     workspace: Path,
     platform: str,
     cookies_file: Path | None = None,
+    user_agent: str | None = None,
 ) -> Path:
     """下载音轨（识别只需要 16 kHz 单声道，不必拉最高画质）。"""
     if platform == "kuaishou":
         try:
             # 复用解析阶段刚拿到的直链，不再请求一次分享页
             return kuaishou.download_media(
-                url, workspace, _cached_resolution("kuaishou", url, kuaishou.KuaishouMedia)
+                url,
+                workspace,
+                _cached_resolution("kuaishou", url, kuaishou.KuaishouMedia),
+                user_agent,
             )
         except kuaishou.KuaishouError as exc:
             raise PlatformError(str(exc)) from exc
@@ -466,6 +514,7 @@ def download_audio_source(
                 url,
                 workspace,
                 _cached_resolution("xiaohongshu", url, xiaohongshu.XiaohongshuMedia),
+                user_agent,
             )
         except xiaohongshu.XiaohongshuError as exc:
             if cookies_file is None:
@@ -480,10 +529,11 @@ def download_audio_source(
             "--no-mtime",
             "--output",
             str(output),
-            normalize_url(url, platform, cookies_file),
+            normalize_url(url, platform, cookies_file, user_agent),
         ],
         timeout=1800,
         cookies_file=cookies_file,
+        user_agent=user_agent,
     )
     candidates = [
         item

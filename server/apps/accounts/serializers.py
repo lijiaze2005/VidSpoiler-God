@@ -65,8 +65,21 @@ class QuotaSpendSerializer(serializers.Serializer):
     seconds = serializers.FloatField(min_value=0, max_value=60 * 60 * 100)
 
 
-class PasswordChangeSerializer(serializers.Serializer):
-    old_password = serializers.CharField(max_length=128, write_only=True)
+class PasswordResetRequestSerializer(serializers.Serializer):
+    """提交「联系管理员重置密码」申请：只认手机号，不碰密码。"""
+
+    phone = serializers.CharField(max_length=20)
+
+    def validate_phone(self, value: str) -> str:
+        return _clean_phone(value)
+
+
+class NewPasswordSerializer(serializers.Serializer):
+    """新密码的两条规则：两次输入一致 + 过 Django 的密码校验器。
+
+    登录态改密码和登录页自助改密码用的是同一套规则，放一处免得两边各写一份。
+    """
+
     new_password = serializers.CharField(min_length=8, max_length=128, write_only=True)
     new_password_confirm = serializers.CharField(write_only=True)
 
@@ -80,6 +93,22 @@ class PasswordChangeSerializer(serializers.Serializer):
         except DjangoValidationError as exc:
             raise serializers.ValidationError({"new_password": list(exc.messages)}) from exc
         return attrs
+
+
+class PasswordChangeSerializer(NewPasswordSerializer):
+    """登录态改密码：凭证已经证明你是谁，只需要原密码再确认一次。"""
+
+    old_password = serializers.CharField(max_length=128, write_only=True)
+
+
+class SelfServicePasswordChangeSerializer(NewPasswordSerializer):
+    """登录页自助改密码：没有登录态，用手机号 + 原密码证明身份。"""
+
+    phone = serializers.CharField(max_length=20)
+    old_password = serializers.CharField(max_length=128, write_only=True)
+
+    def validate_phone(self, value: str) -> str:
+        return _clean_phone(value)
 
 
 def session_payload(user: User, token: str, expires_at) -> dict[str, object]:  # type: ignore[no-untyped-def]

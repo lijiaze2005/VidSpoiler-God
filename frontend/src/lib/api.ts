@@ -1,4 +1,6 @@
 import type {
+  ApiKeyCheck,
+  AgentMemoryItem,
   AppSettings,
   AccountSession,
   AccountStatus,
@@ -14,20 +16,32 @@ import type {
   JobBatch,
   JobBatchDetail,
   JobBatchPreflight,
+  KnowledgeAnswer,
+  KnowledgeAgentMode,
+  KnowledgePreflight,
+  KnowledgeTask,
   LoginStatus,
+  MergeSummarySettings,
   ModelCatalog,
+  PasswordResetStatus,
   Page,
   PolishedText,
   PromptTemplate,
   RecognitionModel,
   SummaryDetail,
+  SummaryAgentMode,
   SummaryDocument,
   SummaryOptionCatalog,
   SummaryOptions,
+  SummaryProviderCatalog,
   SummaryStatus,
   UpdateProgress,
   UpdateState,
 } from '../types'
+import {
+  withSummaryDetailDefaults,
+  withSummaryPageDefaults,
+} from './summaryCompat'
 
 /** 拼查询串；空值跳过，数组展开成重复参数（后端的 ids 用重复参数收）。 */
 function queryString(params: Record<string, string | number | boolean | null | undefined | string[]>) {
@@ -53,8 +67,18 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     },
   })
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { detail?: string } | null
-    throw new Error(body?.detail ?? `请求失败（${response.status}）`)
+    const body = (await response.json().catch(() => null)) as
+      | { detail?: string | Array<{ msg?: string }> }
+      | null
+    const detail = body?.detail
+    // FastAPI 的校验错误 detail 是数组；直接塞进 Error 会显示成 [object Object]
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : Array.isArray(detail)
+          ? detail.map((item) => item?.msg).filter(Boolean).join('；')
+          : ''
+    throw new Error(message || `请求失败（${response.status}）`)
   }
   return response.json() as Promise<T>
 }
@@ -63,12 +87,30 @@ export const api = {
   health: () => request<{ status: string; name: string; version: string }>('/api/health'),
   jobs: (params: { standalone?: boolean; status?: string[]; limit?: number; cursor?: string | null } = {}) =>
     request<Page<Job>>(`/api/jobs${queryString(params)}`),
-  createJob: (payload: { source_type: 'url' | 'file'; source: string; mode: string; model_id?: string | null; prefer_subtitle?: boolean; summary_options: SummaryOptions }) =>
+  createJob: (payload: {
+    source_type: 'url' | 'file'
+    source: string
+    mode: string
+    model_id?: string | null
+    prefer_subtitle?: boolean
+    summary_options: SummaryOptions
+    summary_agent_mode?: SummaryAgentMode
+  } & Partial<MergeSummarySettings>) =>
     request<Job>('/api/jobs', { method: 'POST', body: JSON.stringify(payload) }),
-  preflightBatch: (sources: string[], summaryOptions: SummaryOptions) =>
+  preflightBatch: (
+    sources: string[],
+    summaryOptions: SummaryOptions,
+    merge?: Partial<MergeSummarySettings>,
+    summaryAgentMode: SummaryAgentMode = 'standard',
+  ) =>
     request<JobBatchPreflight>('/api/job-batches/preflight', {
       method: 'POST',
-      body: JSON.stringify({ sources, summary_options: summaryOptions }),
+      body: JSON.stringify({
+        sources,
+        summary_options: summaryOptions,
+        summary_agent_mode: summaryAgentMode,
+        ...merge,
+      }),
     }),
   createBatch: (payload: {
     title?: string
@@ -78,7 +120,8 @@ export const api = {
     prefer_subtitle?: boolean
     client_request_id: string
     summary_options: SummaryOptions
-  }) => request<JobBatchDetail>('/api/job-batches', {
+    summary_agent_mode?: SummaryAgentMode
+  } & Partial<MergeSummarySettings>) => request<JobBatchDetail>('/api/job-batches', {
     method: 'POST',
     body: JSON.stringify(payload),
   }),
@@ -94,19 +137,27 @@ export const api = {
     request<JobBatchDetail>(`/api/job-batches/${id}/cancel`, { method: 'POST' }),
   retryFailedBatch: (id: string) =>
     request<JobBatchDetail>(`/api/job-batches/${id}/retry-failed`, { method: 'POST' }),
+  retryBatchSummary: (id: string) =>
+    request<JobBatchDetail>(`/api/job-batches/${id}/retry-summary`, { method: 'POST' }),
   uploadJob: async (
     file: File,
     mode: string,
     modelId: string | null | undefined,
     preferSubtitle: boolean,
     summaryOptions: SummaryOptions,
+    merge?: Partial<MergeSummarySettings>,
+    summaryAgentMode: SummaryAgentMode = 'standard',
   ) => {
     const form = new FormData()
     form.append('file', file)
     form.append('mode', mode)
     form.append('summary_options', JSON.stringify(summaryOptions))
+    form.append('summary_agent_mode', summaryAgentMode)
     if (modelId) form.append('model_id', modelId)
     form.append('prefer_subtitle', String(preferSubtitle))
+    if (merge?.summary_title) form.append('summary_title', merge.summary_title)
+    if (merge?.summary_target_id) form.append('summary_target_id', merge.summary_target_id)
+    if (merge?.summary_output) form.append('summary_output', merge.summary_output)
     const response = await fetch('/api/jobs/upload', { method: 'POST', body: form })
     if (!response.ok) {
       const body = (await response.json().catch(() => null)) as { detail?: string } | null
@@ -184,26 +235,39 @@ export const api = {
     }),
   usePromptTemplate: (id: string) =>
     request<PromptTemplate>(`/api/prompt-templates/${id}/use`, { method: 'POST' }),
-  summaries: (params: { q?: string; doc_type?: string; limit?: number; cursor?: string | null } = {}) =>
-    request<Page<SummaryDocument>>(`/api/summaries${queryString(params)}`),
-  summary: (id: string) => request<SummaryDetail>(`/api/summaries/${id}`),
-  saveSummaryContent: (id: string, html: string) =>
-    request<SummaryDetail>(`/api/summaries/${id}/content`, {
+  summaries: (params: { q?: string; doc_type?: string; merged?: boolean; limit?: number; cursor?: string | null } = {}) =>
+    request<Page<SummaryDocument>>(`/api/summaries${queryString(params)}`)
+      .then(withSummaryPageDefaults),
+  summary: (id: string) =>
+    request<SummaryDetail>(`/api/summaries/${id}`).then(withSummaryDetailDefaults),
+  saveSummaryContent: async (id: string, html: string) =>
+    withSummaryDetailDefaults(await request<SummaryDetail>(`/api/summaries/${id}/content`, {
       method: 'PUT',
       body: JSON.stringify({ html }),
-    }),
-  renameSummary: (id: string, title: string) =>
-    request<SummaryDetail>(`/api/summaries/${id}`, {
+    })),
+  renameSummary: async (id: string, title: string) =>
+    withSummaryDetailDefaults(await request<SummaryDetail>(`/api/summaries/${id}`, {
       method: 'PUT',
       body: JSON.stringify({ title }),
-    }),
+    })),
   deleteSummary: (id: string) =>
     request<{ id: string; removed: boolean }>(`/api/summaries/${id}`, { method: 'DELETE' }),
+  restoreSummary: async (id: string) =>
+    withSummaryDetailDefaults(
+      await request<SummaryDetail>(`/api/summaries/${id}/restore`, { method: 'POST' }),
+    ),
   /** 换一套选项重新生成：产出新文档，旧稿保留。 */
-  regenerateSummary: (id: string, summaryOptions: SummaryOptions) =>
+  regenerateSummary: (
+    id: string,
+    summaryOptions: SummaryOptions,
+    summaryAgentMode: SummaryAgentMode = 'standard',
+  ) =>
     request<Job>(`/api/summaries/${id}/regenerate`, {
       method: 'POST',
-      body: JSON.stringify({ summary_options: summaryOptions }),
+      body: JSON.stringify({
+        summary_options: summaryOptions,
+        summary_agent_mode: summaryAgentMode,
+      }),
     }),
   /** 只重跑总结：文案已经在库里，不重新下载也不重新识别。 */
   retrySummary: (jobId: string) =>
@@ -212,6 +276,49 @@ export const api = {
     `/api/summaries/${id}/export?format=${format}`,
   /** 内联预览：返回的是真正的 PDF（浏览器按真实页面渲染），用于「先预览再导出」 */
   summaryPreviewUrl: (id: string) => `/api/summaries/${id}/export?format=pdf&inline=1`,
+  /** 知识询问：只检索用户选定的总结稿 / 已提取视频。 */
+  knowledgeAsk: (payload: {
+    question: string
+    summary_ids: string[]
+    links: string[]
+    agent_mode?: KnowledgeAgentMode
+  }) =>
+    request<KnowledgeAnswer>('/api/knowledge/ask', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  /** 提问前的 token 粗估；不调用模型。 */
+  knowledgePreflight: (payload: {
+    question: string
+    summary_ids: string[]
+    links: string[]
+    agent_mode?: KnowledgeAgentMode
+  }) =>
+    request<KnowledgePreflight>('/api/knowledge/preflight', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  /** 创建后台提问任务，前端轮询它拿步骤与累计 token。 */
+  createKnowledgeTask: (payload: {
+    question: string
+    summary_ids: string[]
+    links: string[]
+    agent_mode?: KnowledgeAgentMode
+  }) =>
+    request<KnowledgeTask>('/api/knowledge/tasks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  knowledgeTask: (id: string) =>
+    request<KnowledgeTask>(`/api/knowledge/tasks/${id}`),
+  memories: (params: { status?: string; document_id?: string } = {}) =>
+    request<AgentMemoryItem[]>(`/api/memories${queryString(params)}`),
+  confirmMemory: (id: string) =>
+    request<AgentMemoryItem>(`/api/memories/${id}/confirm`, { method: 'POST' }),
+  deleteMemory: (id: string) =>
+    request<{ id: string; removed: boolean }>(`/api/memories/${id}`, {
+      method: 'DELETE',
+    }),
   documentPreviewUrl: (id: string) => `/api/documents/${id}/export?format=pdf&inline=1`,
   /** 账号：登录态、注册、登录、退出、余额（余额要等计费阶段）。 */
   accountStatus: () => request<AccountStatus>('/api/account'),
@@ -227,6 +334,23 @@ export const api = {
     }),
   accountLogin: (payload: { phone: string; password: string }) =>
     request<AccountSession>('/api/account/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  /** 忘记密码：提交申请，同时取回进度（等管理员 / 已重置）。 */
+  accountRequestPasswordReset: (payload: { phone: string }) =>
+    request<PasswordResetStatus>('/api/account/password/reset-request', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  /** 登录页自助改密码：手机号 + 原密码，不需要登录态。 */
+  accountChangePassword: (payload: {
+    phone: string
+    old_password: string
+    new_password: string
+    new_password_confirm: string
+  }) =>
+    request<{ detail: string }>('/api/account/password/change', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -258,9 +382,11 @@ export const api = {
   settings: () => request<AppSettings>('/api/settings'),
   updateSettings: (payload: Partial<AppSettings>) =>
     request<AppSettings>('/api/settings', { method: 'PATCH', body: JSON.stringify(payload) }),
-  /** 校验当前生效的 DeepSeek Key（免费接口，不消耗额度） */
-  verifyDeepseekKey: () =>
-    request<{ ok: boolean; message: string }>('/api/settings/verify-deepseek', { method: 'POST' }),
+  /** 总结用的服务商预设：界面拿它渲染下拉，选中后自动带出地址与模型。 */
+  summaryProviders: () => request<SummaryProviderCatalog>('/api/summary-providers'),
+  /** 校验当前生效的总结 Key（免费接口，不消耗额度），顺带取回可用模型清单。 */
+  verifySummaryKey: () =>
+    request<ApiKeyCheck>('/api/settings/verify-summary', { method: 'POST' }),
   models: () => request<ModelCatalog>('/api/models'),
   downloadModel: (id: string) =>
     request<InstallProgress>(`/api/models/${id}/download`, { method: 'POST' }),

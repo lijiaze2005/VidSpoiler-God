@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Generic, Literal, TypeVar
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.domain.summary_options import SummaryOptions, parse_summary_options
 from app.infrastructure.model_catalog import public_model_name
+from app.infrastructure.provider_catalog import DEFAULT_PROVIDER_ID, get_provider
 
 T = TypeVar("T")
 
@@ -24,15 +26,16 @@ class Page(BaseModel, Generic[T]):
 class SummaryOptionsPayload(BaseModel):
     """提交任务与重新生成时用的总结选项。
 
-    字段缺省即用默认值；取值非法（比如文档类型拼错）直接 422，不等到生成时才失败。
+    字段缺省即用默认值；取值非法（比如章节 id 拼错）直接 422，不等到生成时才失败。
+    文档类型不在这里——由模型读完成稿自己判断。
     """
 
-    doc_type: str = "general"
     sections: list[str] | None = None
     # 呈现方式：数据表 / 待办清单 / 关键指标 / 术语表 / 常见问答 / 金句卡 / 章节小结
     # 留空表示「纯段落」，不回落默认值
     elements: list[str] | None = None
-    detail: str = "standard"
+    # 默认最详尽：默认行为是完整保留内容，想短的用户自己往下选
+    detail: str = "deep"
     timestamps: str = "key"
     tone: str = "neutral"
     language: str = "zh"
@@ -59,6 +62,13 @@ class JobCreate(BaseModel):
     prefer_subtitle: bool = True
     # 总结选项：这个版本里总结是必做步骤，所以没有「要不要总结」的开关
     summary_options: SummaryOptionsPayload = Field(default_factory=SummaryOptionsPayload)
+    # 合并 / 命名：给了 summary_target_id 就把这条视频并进那份已有总结
+    summary_title: str | None = Field(default=None, max_length=300)
+    summary_target_id: str | None = Field(default=None, max_length=36)
+    # new = 另存一份新稿；overwrite = 覆盖目标稿（覆盖前自动留一版可恢复的旧稿）
+    summary_output: Literal["new", "overwrite"] = "new"
+    # standard = 原总结链路；smart = 总结生成 Agent
+    summary_agent_mode: Literal["standard", "smart"] = "standard"
 
     @field_validator("source")
     @classmethod
@@ -67,6 +77,12 @@ class JobCreate(BaseModel):
         if not value:
             raise ValueError("链接或文件路径不能为空")
         return value
+
+    @field_validator("summary_title")
+    @classmethod
+    def strip_title(cls, value: str | None) -> str | None:
+        text = (value or "").strip()
+        return text or None
 
 
 class JobRead(BaseModel):
@@ -93,6 +109,10 @@ class JobRead(BaseModel):
     error_message: str | None
     # 生成出的总结文档 id；还没生成或生成失败时为空
     summary_id: str | None = None
+    summary_agent_mode: str = "standard"
+    # 本次总结累计消耗；生成中会随每次模型调用刷新
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
     # 端到端剩余时间预估（秒）；任务已结束或算不出来时为空
     remaining_seconds: float | None = None
     created_at: datetime
@@ -115,6 +135,18 @@ class JobRead(BaseModel):
 class JobBatchPreflightRequest(BaseModel):
     sources: list[str] = Field(min_length=1, max_length=50)
     summary_options: SummaryOptionsPayload = Field(default_factory=SummaryOptionsPayload)
+    # separate = 每条视频各出一份总结（默认）；merge = 整批合成一篇
+    summary_mode: Literal["separate", "merge"] = "separate"
+    summary_title: str | None = Field(default=None, max_length=300)
+    summary_target_id: str | None = Field(default=None, max_length=36)
+    summary_output: Literal["new", "overwrite"] = "new"
+    summary_agent_mode: Literal["standard", "smart"] = "standard"
+
+    @field_validator("summary_title")
+    @classmethod
+    def strip_batch_title(cls, value: str | None) -> str | None:
+        text = (value or "").strip()
+        return text or None
 
 
 class JobBatchCreate(JobBatchPreflightRequest):
@@ -164,8 +196,27 @@ class SummaryRead(BaseModel):
     duration_seconds: float
     error_code: str | None = None
     error_message: str | None = None
+    # 质量门的一句话结论（审稿通过 / 发现几处问题 / 没审成）
+    review_note: str | None = None
+    agent_mode: str = "standard"
+    evidence_count: int = 0
+    # 这篇稿覆盖了几条视频：1 = 单篇稿，>1 = 合并稿
+    source_count: int = 1
+    # 列表里要显示「这篇稿的名字 + 它来自哪条视频」
+    source_title: str = ""
+    platform: str = "unknown"
     created_at: datetime
     updated_at: datetime
+
+
+class SummarySourceRead(BaseModel):
+    """合并稿里的一条素材视频。"""
+
+    document_id: str
+    title: str
+    platform: str = "unknown"
+    duration_seconds: float | None = None
+    word_count: int = 0
 
 
 class SummaryDetail(SummaryRead):
@@ -175,6 +226,12 @@ class SummaryDetail(SummaryRead):
     # 来源信息：这份总结是从哪条文案生成的
     document_title: str = ""
     platform: str = "unknown"
+    sources: list[SummarySourceRead] = Field(default_factory=list)
+    # 覆盖式合并会留一版旧稿；有值时编辑页给出「恢复上一版」
+    has_previous_version: bool = False
+    # Agent 的决策轨迹与质量报告：标准链路为空
+    agent_trace: list[dict] = Field(default_factory=list)
+    quality_report: dict = Field(default_factory=dict)
 
 
 class SummaryContentWrite(BaseModel):
@@ -186,9 +243,18 @@ class SummaryContentWrite(BaseModel):
 class SummaryTitleWrite(BaseModel):
     title: str = Field(min_length=1, max_length=300)
 
+    @field_validator("title")
+    @classmethod
+    def strip_title(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("总结稿名称不能为空")
+        return text
+
 
 class SummaryRegenerateRequest(BaseModel):
     summary_options: SummaryOptionsPayload = Field(default_factory=SummaryOptionsPayload)
+    summary_agent_mode: Literal["standard", "smart"] = "standard"
 
 
 class SummaryStatusRead(BaseModel):
@@ -196,6 +262,137 @@ class SummaryStatusRead(BaseModel):
     model: str
     env_file: str
     message: str
+    # 选中的服务商与当前生效的接口地址：界面拿它显示「总结由谁生成」和申请 Key 的入口
+    provider: str = DEFAULT_PROVIDER_ID
+    provider_label: str = ""
+    base_url: str = ""
+    key_url: str | None = None
+
+
+class KnowledgeAskRequest(BaseModel):
+    """知识询问：问题 + 必须选中的素材（总结稿和/或视频链接）。"""
+
+    question: str = Field(min_length=1, max_length=2000)
+    summary_ids: list[str] = Field(default_factory=list, max_length=20)
+    links: list[str] = Field(default_factory=list, max_length=20)
+    # quick = 原 BM25 Agent；deep = 证据/画面/记忆增强的深研 Agent
+    agent_mode: Literal["quick", "deep"] = "quick"
+
+    @field_validator("question")
+    @classmethod
+    def strip_question(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("问题不能为空")
+        return text
+
+
+class KnowledgeSourceRead(BaseModel):
+    id: str
+    kind: Literal["summary", "video"]
+    title: str
+    # 总结稿 id 或文案 id：界面据此给「打开」链接
+    ref: str
+    platform: str = "unknown"
+    source_count: int = 1
+    word_count: int = 0
+
+
+class KnowledgeCitationRead(BaseModel):
+    source_id: str
+    title: str
+    kind: str
+    timecode: str | None = None
+
+
+class KnowledgeStepRead(BaseModel):
+    label: str
+    detail: str
+
+
+class KnowledgeAnswerRead(BaseModel):
+    answer: str
+    answer_html: str
+    sources: list[KnowledgeSourceRead]
+    citations: list[KnowledgeCitationRead]
+    conflicts: list[str]
+    review_note: str = ""
+    steps: list[KnowledgeStepRead]
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    duration_seconds: float = 0.0
+    rounds: int = 1
+    agent_mode: str = "quick"
+    evidence: list[dict] = Field(default_factory=list)
+    memory_used: list[str] = Field(default_factory=list)
+    fallback_notes: list[str] = Field(default_factory=list)
+
+
+class KnowledgePreflightRead(BaseModel):
+    """提问前的粗估：区间用于让用户知道量级，最终以任务累计 usage 为准。"""
+
+    estimated_prompt_tokens: int
+    estimated_completion_tokens: int
+    estimated_low_tokens: int
+    estimated_high_tokens: int
+    estimated_total_tokens: int
+    source_count: int = 0
+    word_count: int = 0
+    note: str = "粗估，实际取决于 Agent 的检索轮数"
+
+
+class KnowledgeTaskRead(BaseModel):
+    id: str
+    status: Literal["queued", "running", "done", "failed"]
+    progress: int
+    message: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    steps: list[KnowledgeStepRead] = Field(default_factory=list)
+    result: KnowledgeAnswerRead | None = None
+    error_message: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class MemoryItemRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    kind: str
+    scope: str
+    scope_ref: str | None = None
+    content: str
+    source_document_id: str | None = None
+    confidence: float
+    status: str
+    use_count: int
+    last_used_at: datetime | None = None
+    created_at: datetime
+
+
+class SummaryProviderRead(BaseModel):
+    """一个服务商预设：选中后界面自动带出接口地址与默认模型。"""
+
+    id: str
+    label: str
+    base_url: str
+    model: str
+    key_url: str | None = None
+    hint: str = ""
+
+
+class SummaryProviderCatalogRead(BaseModel):
+    default: str
+    providers: list[SummaryProviderRead]
+
+
+class ApiKeyCheckRead(BaseModel):
+    """校验结果。`models` 是接口顺手报回来的可用模型，界面拿来给模型名做候选。"""
+
+    ok: bool
+    message: str
+    models: list[str] = Field(default_factory=list)
 
 
 class JobBatchRead(BaseModel):
@@ -212,6 +409,18 @@ class JobBatchRead(BaseModel):
     failed_count: int
     cancelled_count: int
     parent_batch_id: str | None
+    # 合并总结的进度与结果：separate 模式下 summary_status 恒为 none
+    summary_mode: str = "separate"
+    summary_title: str | None = None
+    summary_status: str = "none"
+    summary_progress: int = 0
+    summary_message: str | None = None
+    summary_id: str | None = None
+    summary_prompt_tokens: int = 0
+    summary_completion_tokens: int = 0
+    summary_target_id: str | None = None
+    summary_output: str = "new"
+    summary_agent_mode: str = "standard"
     created_at: datetime
     updated_at: datetime
 
@@ -354,11 +563,51 @@ class SettingPatch(BaseModel):
     storage_path: str | None = Field(default=None, max_length=1000)
     # 兜底解析接口的 API Key：只写不读（保存后接口只回传「是否已配置」），空串表示清除
     fallback_api_key: str | None = Field(default=None, max_length=200)
-    # DeepSeek（AI 总结）的 API Key：只写不读，空串表示清除
+    # 总结（AI 总结）的 API Key：只写不读，空串表示清除
     deepseek_api_key: str | None = Field(default=None, max_length=200)
+    # 总结用的服务商：留空表示回到默认的 DeepSeek
+    summary_provider: str | None = Field(default=None, max_length=32)
+    # 接口地址与模型名：留空表示跟随所选服务商的预设（默认服务商则跟随 .env.local）
+    summary_base_url: str | None = Field(default=None, max_length=300)
+    summary_model: str | None = Field(default=None, max_length=120)
     # 是否在启动时自动查新版本；ignored_version 是「跳过此版本」记下的版本号，空串表示恢复提示
     auto_check_update: bool | None = None
     ignored_version: str | None = Field(default=None, max_length=32)
+
+    @field_validator("summary_provider")
+    @classmethod
+    def _known_provider(cls, value: str | None) -> str | None:
+        """服务商只能是清单里有的；空串代表回到默认。"""
+
+        if value is None or not value.strip():
+            return "" if value is not None else None
+        provider_id = value.strip()
+        if get_provider(provider_id) is None:
+            raise ValueError(f"未知的服务商：{provider_id}")
+        return provider_id
+
+    @field_validator("summary_base_url")
+    @classmethod
+    def _http_endpoint(cls, value: str | None) -> str | None:
+        """接口地址必须是带协议的完整地址；末尾斜杠没有意义，统一去掉。"""
+
+        if value is None:
+            return None
+        endpoint = value.strip().rstrip("/")
+        if not endpoint:
+            return ""
+        # 允许本地地址（http://127.0.0.1:11434/v1），所以只校验协议与主机段
+        parsed = urlparse(endpoint)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("接口地址要以 http:// 或 https:// 开头，例如 https://api.deepseek.com")
+        return endpoint
+
+    @field_validator("summary_model")
+    @classmethod
+    def _trimmed_model(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip()
 
 
 class CookieWrite(BaseModel):

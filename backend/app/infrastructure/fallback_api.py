@@ -239,10 +239,18 @@ def _resolve_at(path: str, url: str, api_key: str) -> FallbackMedia:
     return parse_payload(payload)
 
 
-def resolve(url: str, api_key: str, platform: str | None = None) -> FallbackMedia:
+def resolve(
+    url: str,
+    api_key: str,
+    platform: str | None = None,
+    *,
+    paths: tuple[str, ...] | None = None,
+) -> FallbackMedia:
     """调用兜底接口解析作品；`api_key` 由调用方从设置里取出来。
 
     `platform` 用于挑选平台专属端点（B站 走聚合端点会 502），未知平台用聚合端点。
+    `paths` 由调用方指定时按它走：留给「换一个端点再试一次」用（网关各端点
+    的可用性经常此起彼伏，专属端点报 502 时聚合端点往往还行，反过来也有）。
     """
 
     if not BASE_URL:
@@ -251,9 +259,9 @@ def resolve(url: str, api_key: str, platform: str | None = None) -> FallbackMedi
         raise FallbackError(
             "兜底解析网关地址为空（内置网关未生效）：请检查 VTW_FALLBACK_API_BASE 环境变量"
         )
-    paths = PLATFORM_PATHS.get(platform or "", DEFAULT_PATHS)
+    candidates = paths or PLATFORM_PATHS.get(platform or "", DEFAULT_PATHS)
     first_error: FallbackError | None = None
-    for path in paths:
+    for path in candidates:
         try:
             return _resolve_at(path, url, api_key)
         except FallbackError as exc:

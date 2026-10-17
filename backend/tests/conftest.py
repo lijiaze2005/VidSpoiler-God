@@ -37,6 +37,39 @@ def stub_summary_provider(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def stub_decision_model(monkeypatch):
+    """测试里「规则没辙时请模型挑下一步」这条后手不联网。
+
+    返回空串表示模型没给出可用动作，调用方会原地回落到规则表——这正是默认行为。
+    需要断言接管结果的用例，在自己的测试体里再 monkeypatch 一次即可覆盖它。
+    """
+
+    from app.application import worker as worker_module
+
+    monkeypatch.setattr(worker_module, "_ask_summary_model", lambda *_args, **_kwargs: "")
+
+
+@pytest.fixture(autouse=True)
+def stub_browser_helper(monkeypatch):
+    """测试里不真的开浏览器。
+
+    「自动获取访问权限」和「用浏览器读作品页」都会拉起真实的浏览器窗口，测试里一律
+    按「没成」处理。需要断言这两条路的用例，在自己的测试体里再 monkeypatch 一次。
+    「本机有没有浏览器」按有处理，免得结果随测试机上装没装 Chrome/Edge 而变。
+    """
+
+    from app.application import worker as worker_module
+    from app.infrastructure.browser_login import BrowserLoginError
+
+    def _no_browser(*_args, **_kwargs):
+        raise BrowserLoginError("测试里不开浏览器")
+
+    monkeypatch.setattr(worker_module, "acquire_guest_credentials", _no_browser)
+    monkeypatch.setattr(worker_module, "fetch_note_via_browser", _no_browser)
+    monkeypatch.setattr(worker_module, "browser_available", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def stub_logged_in_account(monkeypatch):
     """测试默认视为「已登录」：登录门本身由 tests/test_account_api.py 覆盖。
 

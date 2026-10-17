@@ -20,12 +20,12 @@ setlocal
 cd /d "%~dp0"
 
 rem ============================================================
-rem  文案工作台 一键构建
+rem  VidSpoiler 一键构建
 rem    build.bat            构建前端和后端，生成完整应用与发行包
 rem    build.bat frontend   只构建前端（开发时使用，产物在 frontend\dist）
 rem    build.bat package    只打包发行包：用当前产物，不重新构建
 rem  产物：frontend\dist\
-rem        backend\dist\文案工作台\文案工作台.exe
+rem        backend\dist\VidSpoiler\VidSpoiler.exe
 rem        release\video-transcript-workbench-v<版本>-win64.zip
 rem ============================================================
 rem ------------------------------------------------------------
@@ -48,7 +48,7 @@ if /i "%~1"=="frontend" set "FRONTEND_ONLY=1"
 if /i "%~1"=="package" set "PACKAGE_ONLY=1"
 
 echo ============================================================
-echo  文案工作台 一键构建
+echo  VidSpoiler 一键构建
 echo ============================================================
 echo  开始时间：%TIME%
 echo.
@@ -126,7 +126,7 @@ if errorlevel 1 (
 
 echo.
 echo [4/6] 关闭正在运行的旧版本
-taskkill /im "文案工作台.exe" /f >nul 2>nul && echo    已关闭旧版本；若文件仍被占用，后续构建可能失败。
+taskkill /im "VidSpoiler.exe" /f >nul 2>nul && echo    已关闭旧版本；若文件仍被占用，后续构建可能失败。
 rem 等待文件句柄释放；用 ping 代替 timeout，避免输出被重定向时直接退出。
 ping -n 3 127.0.0.1 >nul
 
@@ -134,11 +134,11 @@ echo.
 echo [5/6] 构建 Windows 应用
 rem PyInstaller 首次运行可能稍慢。
 pushd backend
-"%VTW_PYTHON%" -m PyInstaller "文案工作台.spec" --noconfirm
+"%VTW_PYTHON%" -m PyInstaller "VidSpoiler.spec" --noconfirm
 set "BUILD_CODE=%ERRORLEVEL%"
 popd
 if not "%BUILD_CODE%"=="0" goto :fail
-if not exist "backend\dist\文案工作台\文案工作台.exe" (
+if not exist "backend\dist\VidSpoiler\VidSpoiler.exe" (
     echo [错误] 未找到构建产物，请查看上方 PyInstaller 输出。
     goto :fail
 )
@@ -165,7 +165,7 @@ echo ============================================================
 echo  构建完成
 echo ============================================================
 echo  前端产物：%CD%\frontend\dist
-if "%FRONTEND_ONLY%"=="0" echo  应用产物：%CD%\backend\dist\文案工作台\文案工作台.exe
+if "%FRONTEND_ONLY%"=="0" echo  应用产物：%CD%\backend\dist\VidSpoiler\VidSpoiler.exe
 if "%FRONTEND_ONLY%"=="0" echo  发行包：%CD%\release\video-transcript-workbench-v%VTW_VERSION%-win64.zip
 echo  结束时间：%TIME%
 echo.

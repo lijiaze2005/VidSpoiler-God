@@ -2,17 +2,31 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from app.domain.summary_options import SECTION_LABELS, SummaryOptions
+from app.domain.summary_options import DOC_TYPES, SECTION_LABELS, SummaryOptions
 
-_PERSONA = {
-    "general": "你是一名擅长把长视频浓缩成结构化文档的内容编辑",
-    "meeting": "你是一名专业的会议记录整理者",
-    "course": "你是一名把课程讲稿整理成学习笔记的教研编辑",
-    "keynote": "你是一名发布会与演讲的内容速记编辑",
-    "review": "你是一名产品评测编辑",
-    "shortform": "你是一名短视频口播文案编辑",
-    "podcast": "你是一名播客对谈整理编辑",
-    "custom": "你是一名结构化内容编辑",
+# 文档类型不再由用户挑：只给一个通用身份，类型交给模型自己判断
+_PERSONA = "你是一名擅长把长视频浓缩成结构化文档的内容编辑"
+
+_DOC_TYPE_HINTS = "、".join(choice.label for choice in DOC_TYPES if choice.id != "general")
+_DOC_TYPE_IDS = "、".join(choice.id for choice in DOC_TYPES)
+
+# 详略程度是用户的选择，优先级高于排版规则里「完整保留所有信息」那条：
+# 默认档（逐段详尽）要求一条不落；用户主动选了更简的档，就按他选的短来写。
+# 三档都不规定具体字数——写多少字由模型按内容定。
+_DETAIL_LINES = {
+    "brief": (
+        "详细程度：一页速览（用户主动选了最简档，这一条优先于排版规则里的「完整保留」）。"
+        "只留主干结论，背景铺垫、重复表述、次要举例可以省；留下来的部分仍按排版规则组织"
+    ),
+    "standard": (
+        "详细程度：标准（用户选了中等档，优先于「完整保留」）。"
+        "保留主要内容与关键细节，枝叶性的补充说明可以合并或略去；"
+        "留下来的部分仍按排版规则组织"
+    ),
+    "deep": (
+        "详细程度：逐段详尽（默认档）。信息一条都不能少，按原文顺序逐段覆盖，"
+        "数字、案例、限定条件与原话都留在对应位置"
+    ),
 }
 
 _TONE_LABELS = {
@@ -23,9 +37,20 @@ _TONE_LABELS = {
 }
 
 _TIMESTAMP_LINES = {
-    "off": "时间戳：不要标注时间戳",
-    "key": "时间戳：在关键结论后标注 [mm:ss]",
-    "all": "时间戳：在每一个自然段的开头标注 [mm:ss]",
+    # 这一档优先于其它任何提到 [mm:ss] 的要求（金句卡、待办清单那些）
+    "off": (
+        "时间戳：一处都不标。这一条优先于后面所有提到 [mm:ss] 的要求"
+        "（比如金句卡、待办清单），那些要求里的 [mm:ss] 一律不写"
+    ),
+    "key": (
+        "时间戳：克制使用。只在关键结论、关键数据、行动项和原文引用的句尾标 [mm:ss]；"
+        "背景介绍、过程叙述、流程过渡句一律不标。同一个小节最多标 1~2 处，"
+        "宁可少标，也不要每行都挂 [mm:ss]。这一条优先于后面所有提到 [mm:ss] 的要求"
+    ),
+    "all": (
+        "时间戳：每个自然段开头标一处 [mm:ss]，一段只标一次，不要每行都标。"
+        "这一条优先于后面所有提到 [mm:ss] 的要求"
+    ),
 }
 
 _LANGUAGE_LINES = {
@@ -44,17 +69,144 @@ _EXTRA_LINES = {
 # 呈现方式：只影响「怎么摆」，不改变写什么
 _ELEMENT_LINES = {
     "table": "呈现方式：凡是能对比的内容（方案、优缺点、数据、时间节点）都要排成 Markdown 表格，全文至少 1 张表",
-    "checklist": "呈现方式：行动项与待办做成 Markdown 待办清单（- [ ]），每条末尾标 [mm:ss]",
+    "checklist": "呈现方式：行动项与待办做成 Markdown 待办清单（- [ ]）{ts}",
     "metrics": "呈现方式：正文开头先给一行关键指标，例如「时长 37 分钟 · 转写 1.3 万字 · 涉及 6 个话题」",
     "glossary": "呈现方式：专有名词单独列成两列表格，列为「术语 | 一句话解释」",
     "faq": "呈现方式：结尾用「**问：**…**答：**…」的形式给出 3~5 个常见问题",
-    "quotes": "呈现方式：原文金句用引用块（以 > 开头）单独成段，并在句尾标 [mm:ss]",
+    "quotes": "呈现方式：原文金句用引用块（以 > 开头）单独成段{ts}",
     "recap": "呈现方式：每个章节末尾单独一行「> 小结：…」归纳本节",
+}
+# 这两处原本硬写了 [mm:ss]：时间戳选「不显示」时要整段去掉，不然用户明确关掉了还会漏出来
+_ELEMENT_TIMESTAMP_SUFFIX = {
+    "checklist": "，每条末尾标 [mm:ss]",
+    "quotes": "，并在句尾标 [mm:ss]",
 }
 
 PREFILL_TOKEN_LIMIT = 24_000
 CHUNK_TOKEN_LIMIT = 6_000
 MAX_CHUNKS = 12
+
+# 排版规则：来自用户给的《通用快速阅读文档排版规则》，原文照录。
+# 它在优先级上盖过上面的要求（尤其是「为了简短可以少写」这类），
+# 所以插入时前面会说清楚，并说明文档是 Markdown、字体字号这些交给排版器。
+_LAYOUT_RULES_LEAD = (
+    "排版规则（与上面的要求冲突时以它为准；但它里面的「完整保留所有信息」按下面这条执行："
+    "详略程度由用户选择，逐段详尽才要求一条不落，"
+    "用户选了更简的档就按那个档位压缩，压缩时优先保住事实、数据、结论与限定条件。"
+    "规则本身不要出现在成稿里）：\n"
+    "文档以 Markdown 输出，字体、字号、行高、页边距、颜色由排版器统一处理，"
+    "你负责用标题层级、列表、表格、引用块、加粗与功能标签来表达层级。"
+)
+
+_LAYOUT_RULES = """# 通用快速阅读文档排版规则
+
+核心目标：在**完整保留原文全部信息与细节**的基础上，通过逻辑重组与视觉分层降低认知负荷，让读者仅凭视觉就能快速定位信息、抓取重点。所有规则适用于访谈、科普、会议纪要、产品评测、口播稿、演出资讯等所有文字内容。
+
+## 零、核心前置铁则（所有排版操作的前提）
+
+**默认完整留存所有内容，禁止任何形式的信息削减。**
+
+1. 排版优化仅开展「逻辑归类、结构分层、格式调整、重点标注」，不得删除原文中的任何事实、数据、案例、限定条件、补充说明、背景描述、对话原文等细节内容。
+2. 原文中相对次要的信息，仅可通过「浅灰色字体、缩进备注、折叠块、页脚注释」等方式弱化视觉权重，做层级区分，但不得省略、删减或改写原意。
+3. 不得为了 "简洁" 压缩原文表意，所有限定词、修饰语、前提条件、例外情况必须完整保留在对应信息模块中。
+
+## 一、内容结构化通用规则（先理逻辑，再调格式）
+
+这是所有排版的核心前提，散乱文字直接调格式只是 "整齐的混乱"。
+
+1. **开篇总览原则**
+全文开头必须设置「内容摘要 / 核心要点」，提炼全文主题与核心结论，让读者 3 秒判断内容价值；摘要仅做概括，不替代原文完整信息。
+2. **模块分组原则**
+把全文按主题 / 逻辑归为**3-5 个大模块**（超过 5 个则合并同类项），形成「总 - 分」金字塔结构。通用逻辑框架适配所有文体：
+   - 总述层：背景 / 主题 / 目的
+   - 核心层：分模块展开主体内容
+   - 收尾层：总结 / 行动项 / 补充说明
+   注：模块分组仅为逻辑归类，不删减任何原文信息，所有细节对应归入所属模块。
+3. **颗粒度拆分原则**
+   - 每段只讲 1 个核心点，段落长度控制在 3-5 行，最长不超过 8 行；长段落仅做拆分，不删减内容。
+   - 并列信息、步骤信息、条目信息，一律用列表呈现，不用长句串联。
+   - 长句拆短句，仅拆分句式结构，保留全部修饰成分与限定信息。
+
+## 二、格式层级通用规则（统一视觉层级，形成阅读惯性）
+
+全程采用最高层级，同层级格式必须完全统一，让读者仅凭视觉就能区分信息等级。
+
+| 层级 | 通用格式规范（屏幕 / 打印通用） | 适用场景 |
+| --- | --- | --- |
+| 一级标题 | 字号比正文大 4-6 号，加粗，段前 1 行、段后 0.5 行 | 全文大模块标题 |
+| 二级标题 | 字号比正文大 2-3 号，加粗，段前 0.5 行、段后 0.25 行 | 模块下子主题 |
+| 三级标题 | 与正文字号相同，加粗 | 子主题下细分点 |
+| 正文 | 统一字体，行高 1.5 倍，段间距 0.5 行 | 主体叙述内容 |
+| 备注信息 | 字号比正文小 1-2 号，浅灰色 | 次要细节、补充说明 |
+
+### 正文基础规范
+
+- 字体：全文正文统一 1 种字体，标题统一 1 种字体，全文字体不超过 2 种。屏幕阅读优先无衬线字体（微软雅黑、思源黑体），打印优先宋体。
+- 字号：屏幕阅读正文 12-14px，打印正文 10.5-12pt；标题按层级对应放大。
+- 边距：左右预留 2-2.5cm 空白，不顶满页面，保留视觉呼吸感。
+
+## 三、重点标注与视觉引导通用规则（少即是多，精准引导）
+
+1. **加粗规则**
+仅用于**核心结论、关键术语、行动指令、核心数据**。一句话最多 1 处加粗，一段话不超过 3 处加粗。
+2. **功能标签规则**
+段落前可加【摘要】【案例】【注意】【结论】【行动项】等统一格式标签，帮助读者快速识别信息类型，按需精读或跳过。
+3. **分隔规则**
+大模块之间用细灰色分隔线或 1 行空行分隔，边界感清晰；小模块之间用段间距区分。
+4. **色彩规则**
+全文仅用 1 种低饱和度强调色（深蓝、墨绿等），仅标注最高优先级信息；正文用深灰色，补充说明用浅灰色，弱化次要信息。
+5. **结构化呈现规则**
+   - 多维度对比、数据汇总 → 改用表格，完整保留所有对比项与数据
+   - 流程、步骤类内容 → 有序列表 + 箭头，或流程图
+   - 补充说明、引用原文 → 缩进引用块（浅灰背景）
+
+## 四、常见文体适配微调（在通用规则基础上针对性调整）
+
+1. **访谈类**
+   - 增加角色标识：提问方、回答方用固定前缀（Q：/ A：），或加粗角色名，清晰区分对话主体。
+   - 核心观点可在对应段落前加【核心观点】标签，或统一提炼到开篇摘要中；完整保留全部问答内容，不删减任何对话细节。
+   - 访谈中的背景铺垫、插话、补充说明等内容，可用浅灰色缩进格式呈现，不删除。
+2. **科普知识类**
+   - 专业术语第一次出现时加粗并附带简短解释；完整保留原理推导、参数范围、例外情况等全部细节。
+   - 原理、流程类内容优先用步骤列表或示意图呈现；背景知识、研究前提等次要信息放入备注模块。
+3. **会议纪要类**
+   - 开篇增加【会议基本信息】模块（时间、参会人、主题），用短条目或表格呈现。
+   - 核心结论、行动项单独成模块，行动项明确「责任人 + 截止时间」并加粗；完整保留所有发言要点、讨论过程与不同意见，不删减争议内容。
+   - 会议附件、参考资料等信息统一放入末尾【附录】模块，完整留存。
+4. **产品评测解读类**
+   - 开篇前置「核心结论」模块，直接给出综合评价、推荐等级、适配人群；结论仅做提炼，不替代完整评测内容。
+   - 硬件参数、版本配置差异一律用表格呈现，完整保留所有参数项；核心差异项加粗标注；测试数据统一保留相同小数位，对齐排版。
+   - 主体内容固定拆分【优点】【不足】【场景适配】三个子模块，每点用短句列表呈现；完整保留所有测试维度、细节数据与主观感受描述，不删减次要评测项。
+   - 末尾单独设置「购买建议」模块，按预算 / 需求拆分选型推荐，明确的行动指令加粗突出。
+5. **短视频口播稿类**
+   - 开篇标注【预计时长】【核心主题】，整体严格按 "开场钩子 - 主体内容 - 结尾引导" 三段式结构拆分模块。
+   - 长句全部拆为短句，单句控制在 15 字以内，每 2-3 句空一行，预留口语停顿空间；仅断句不删改原文台词，完整保留所有表述内容。
+   - 重音词、关键信息用加粗标注；停顿换气处用「/」标记；情绪、语速提示用括号备注在句尾。
+   - 专业术语替换为口语化表达可标注在括号内，原文术语不删除。
+6. **演唱会发布资讯速览类**
+   - 开篇首行用一级标题格式加粗标注「演唱会全称 + 巡演城市」，核心信息一眼可见。
+   - 核心信息拆分为固定模块：【场次时间】【开票信息】【票价区间】【购票渠道】【观演须知】，每个模块用短条目呈现，完整保留所有场次、票价档位、限购规则等细节。
+   - 开票时间、演出日期、核心票价档位用强调色加粗，作为最高优先级视觉信息。
+   - 限购规则、实名要求、退票政策、禁带物品等全部须知内容，统一放入末尾【重要提醒】模块，用引用块格式强化提示，不删减任何须知条款。
+7. 其他：无法归入上面几类时，按这一节的通用规则自行判断最合适的写法。
+
+## 五、通用避坑红线（所有文体一律禁止）
+
+1. 禁止使用超过 2 种字体，禁止艺术字、花哨装饰、大面积彩色背景。
+2. 禁止大面积加粗、满篇高亮，重点过多等于没有重点。
+3. 禁止大段文字不分段，一屏内容至少拆分 2-3 个段落。
+4. 禁止层级混乱，禁止用正文加粗替代标题格式。
+5. 禁止低对比度文字（浅灰色当正文），避免快速视觉疲劳。
+6. 禁止随意变换格式，同层级格式必须全程统一。
+7. 禁止为追求排版简洁而删减原文细节、限定条件、补充说明或例外情况，不得合并信息导致表意缺失。
+8. 禁止对原文数据、观点、对话进行概括性改写而丢失原始表述，次要信息仅可弱化层级不可省略。"""
+
+# 章节骨架是用户自己勾的，优先级高于「归成 3-5 个大模块」那条通用分组规则
+_SKELETON_PRECEDENCE = (
+    "章节标题与顺序以用户勾选的骨架为准（上面已经列出）："
+    "「归成 3-5 个大模块」那条通用分组规则用来决定每个章节内部的层级划分，"
+    "不要为了凑模块数而合并或删除用户勾的章节。"
+)
 
 
 def _skeleton(options: SummaryOptions) -> str:
@@ -62,12 +214,20 @@ def _skeleton(options: SummaryOptions) -> str:
 
 
 def _requirement_lines(options: SummaryOptions) -> list[str]:
-    low, high = options.target_words
     lines = [
+        _DETAIL_LINES[options.detail],
         f"语气：{_TONE_LABELS[options.tone]}",
         _LANGUAGE_LINES[options.language],
         _TIMESTAMP_LINES[options.timestamps],
-        f"篇幅：{low}~{high} 字",
+        (
+            f"文档类型：先自己判断这条视频属于哪一类（常见的如{_DOC_TYPE_HINTS}），"
+            "据此决定语气、取舍与详略；判断结果不要写进成稿正文"
+        ),
+        (
+            "第一行只输出类型标记，格式严格为「类型：<id>」，"
+            f"id 从这些里挑一个：{_DOC_TYPE_IDS}。"
+            "这一行是给系统的归档标记，从第二行开始才是文档正文"
+        ),
         (
             "你要写的是「这条视频讲了什么」，成稿里只讲内容本身："
             "不要出现「转写稿」「字幕」「文字稿」「素材」「上文/下文」这类词，"
@@ -78,19 +238,34 @@ def _requirement_lines(options: SummaryOptions) -> list[str]:
         "只使用素材里出现的信息，不得编造；信息不足时写「视频未提及」",
     ]
     lines.extend(_EXTRA_LINES[item] for item in options.extras)
-    lines.extend(_ELEMENT_LINES[item] for item in options.elements)
+    for item in options.elements:
+        line = _ELEMENT_LINES[item]
+        if "{ts}" in line:
+            suffix = (
+                ""
+                if options.timestamps == "off"
+                else _ELEMENT_TIMESTAMP_SUFFIX[item]
+            )
+            line = line.format(ts=suffix)
+        lines.append(line)
     if options.custom_prompt:
         lines.append(
             "用户补充要求（在不违反上面的章节结构与「不得编造」的前提下尽量满足）："
             f"{options.custom_prompt}"
         )
+    lines.extend(["", _SKELETON_PRECEDENCE])
     return lines
 
 
-def _body(options: SummaryOptions, *, title: str | None) -> list[str]:
+def _body(
+    options: SummaryOptions,
+    *,
+    title: str | None,
+    memory_context: str = "",
+) -> list[str]:
     lines = [
         (
-            f"{_PERSONA[options.doc_type]}。下面给出一段视频的语音内容（含时间码），"
+            f"{_PERSONA}。下面给出一段视频的语音内容（含时间码），"
             "它是你写作的素材：仅供你理解内容，本身不要出现在成稿里。"
         ),
         "",
@@ -100,18 +275,32 @@ def _body(options: SummaryOptions, *, title: str | None) -> list[str]:
         "要求：",
     ]
     lines.extend(f"- {item}" for item in _requirement_lines(options))
+    lines.extend(["", _LAYOUT_RULES_LEAD, "", _LAYOUT_RULES])
     lines.append("")
+    if memory_context.strip():
+        lines.extend(
+            [
+                "长期记忆（只用于把握写法、受众与偏好，不是事实依据；",
+                "与素材冲突时以素材为准）：",
+                memory_context.strip(),
+                "",
+            ]
+        )
     if title:
         lines.extend([f"标题：{title}", ""])
     return lines
 
 
 def build_summary_prompt(
-    options: SummaryOptions, transcript: str, *, title: str | None = None
+    options: SummaryOptions,
+    transcript: str,
+    *,
+    title: str | None = None,
+    memory_context: str = "",
 ) -> tuple[str, str]:
-    lines = _body(options, title=title)
+    lines = _body(options, title=title, memory_context=memory_context)
     lines.extend(["素材（视频语音内容，仅供你理解，不要引用它的说法）：", transcript.strip()])
-    return _PERSONA[options.doc_type], "\n".join(lines)
+    return _PERSONA, "\n".join(lines)
 
 
 def build_digest_prompt(index: int, total: int, transcript: str) -> tuple[str, str]:
@@ -132,15 +321,61 @@ def build_digest_prompt(index: int, total: int, transcript: str) -> tuple[str, s
 
 
 def build_merge_prompt(
-    options: SummaryOptions, digests: Sequence[str], *, title: str | None = None
+    options: SummaryOptions,
+    digests: Sequence[str],
+    *,
+    title: str | None = None,
+    memory_context: str = "",
 ) -> tuple[str, str]:
     lines = ["下面是同一段视频各分段的要点（已带时间码）。请把它们合并成一篇完整的文档。", ""]
-    lines.extend(_body(options, title=title))
+    lines.extend(_body(options, title=title, memory_context=memory_context))
     lines.append("分段要点：")
     lines.extend(
         f"第 {index} 段：\n{digest.strip()}" for index, digest in enumerate(digests, start=1)
     )
-    return _PERSONA[options.doc_type], "\n".join(lines)
+    return _PERSONA, "\n".join(lines)
+
+
+def build_sources_prompt(
+    options: SummaryOptions,
+    sources: Sequence[tuple[str, str]],
+    *,
+    existing_markdown: str | None = None,
+    title: str | None = None,
+    memory_context: str = "",
+) -> tuple[str, str]:
+    """把多条视频（以及可能已经写好的一份旧稿）合成一篇文档。
+
+    这里的 sources 是「(视频标题, 该视频的分段要点)」；旧稿取用户当前保存的正文，
+    所以用户在编辑页里补的内容也会被带进合并结果，而不是被重新生成冲掉。
+    """
+
+    lines = [
+        "下面是同一主题或同一系列的多条视频的分段要点。请把它们合成一篇完整的文档。",
+        "先把这些视频讲的东西串成一条贯穿全篇的主线，再按这条主线组织章节；",
+        "不要按视频逐条罗列，也不要在正文里写「第一条视频」「第二期」这类说法。",
+        "不同视频对同一问题的不同说法要并列呈现；数字、案例、限定条件必须保留。",
+    ]
+    if existing_markdown and existing_markdown.strip():
+        lines.extend(
+            [
+                "",
+                "其中「已有总结」是之前已经写好、可能还经过用户手工修改的稿子：",
+                "保留它已经写好的结构、措辞与用户补充的内容，把新增视频的信息自然融进去；",
+                "只有在新素材明确推翻某个说法时才改它，不要为了统一文风把它整段重写。",
+            ]
+        )
+    lines.extend(
+        ["", *_body(options, title=title, memory_context=memory_context)]
+    )
+    if existing_markdown and existing_markdown.strip():
+        lines.extend(["", "已有总结（Markdown）：", existing_markdown.strip()])
+    lines.extend(["", "各条视频的要点："])
+    lines.extend(
+        f"《{source_title.strip() or f'视频 {index}'}》\n{digest.strip()}"
+        for index, (source_title, digest) in enumerate(sources, start=1)
+    )
+    return _PERSONA, "\n".join(lines)
 
 
 def build_repair_prompt(
@@ -157,4 +392,63 @@ def build_repair_prompt(
         "已有文档：",
         markdown.strip(),
     ]
-    return _PERSONA[options.doc_type], "\n".join(lines)
+    return _PERSONA, "\n".join(lines)
+
+
+# —— 质量门：成稿之后再让另一个模型审一遍 ——
+# 写稿那一步的模型只顾把文章写顺，不太会回头核对素材；这一步换一副眼光、换一套
+# 要求，只问两个问题：素材里讲了、稿子里没影的（漏）；稿子里有、素材里找不到依据的（编）。
+
+_REVIEW_SYSTEM = (
+    "你是一名严格的校对编辑：成稿交付前，你负责对照素材核对事实。"
+    "你只报事实问题，不评论文风，也不改写内容。"
+)
+
+
+def build_review_prompt(
+    options: SummaryOptions, material: str, markdown: str, *, title: str | None = None
+) -> tuple[str, str]:
+    """审稿提示词。素材就是写稿时用的那一份（短稿是转写稿，长稿是分段要点）。"""
+
+    lines = [
+        "下面是一篇已经写好的文档，以及它依据的素材。请对照素材检查两类问题：",
+        "1. 漏：素材里讲了、但文档里完全没有的重要内容（结论、数字、案例、限定条件）；",
+        "2. 编：文档里有、但素材里找不到依据的说法（数字、人名、结论都算）。",
+        "",
+        "只报这两类问题，最多 8 条，每条一行，格式严格为：",
+        "- 漏：<哪一块内容，能带时间码就带上>",
+        "- 编：<哪句话，素材里为什么没有依据>",
+        "",
+        "一条问题都没有时，只回一行：结论：通过",
+        "有问题时第一行回：结论：有问题，随后逐行列出问题。不要写别的解释。",
+        "",
+        (
+            f"用户选的详细程度是 {options.detail}"
+            "（brief=一页速览 / standard=标准 / deep=逐段详尽）："
+            "用户主动选了更简的档位时，被压缩掉的内容不算「漏」；「编」在任何档位下都算问题。"
+        ),
+    ]
+    if title:
+        lines.append(f"文档标题：{title}")
+    lines.extend(["", "文档（Markdown）：", markdown.strip(), "", "素材：", material.strip()])
+    return _REVIEW_SYSTEM, "\n".join(lines)
+
+
+def build_review_repair_prompt(markdown: str, issues: Sequence[str]) -> tuple[str, str]:
+    """按审稿意见改稿的提示词。只改列出来的问题，其余照抄。"""
+
+    lines = [
+        "这篇文档有几处问题需要改：",
+        *[f"- {item}" for item in issues],
+        "",
+        (
+            "请只针对这几处修改：漏掉的按素材补进去（放回它所属的章节），"
+            "没有依据的说法按素材改正或删掉。"
+        ),
+        "其余内容、章节顺序与格式一律照原样保留：不要顺手改写，也不要精简。",
+        "直接输出修改后的完整文档（Markdown），不要写任何说明。",
+        "",
+        "文档：",
+        markdown.strip(),
+    ]
+    return _REVIEW_SYSTEM, "\n".join(lines)

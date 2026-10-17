@@ -3,6 +3,7 @@ import {
   Cpu,
   FileText,
   ListTodo,
+  MessageCircleQuestion,
   Plus,
   Settings,
 } from 'lucide-react'
@@ -13,8 +14,9 @@ import { api } from '../lib/api'
 import type { AccountStatus, UpdateState } from '../types'
 
 const navigation = [
-  { to: '/', label: '新建项目', icon: Plus },
+  { to: '/', label: '视频总结', icon: Plus },
   { to: '/summaries', label: '总结文档', icon: FileText },
+  { to: '/knowledge', label: '知识询问', icon: MessageCircleQuestion },
   { to: '/jobs', label: '任务队列', icon: ListTodo },
   { to: '/models', label: '模型管理', icon: Cpu },
   { to: '/connectors', label: '平台连接', icon: Cable },
@@ -41,7 +43,7 @@ export function AppShell() {
     try {
       await api.accountLogout()
     } catch {
-      // 服务端不可达也要让本机退出登录
+      // Supabase 不可达也要让本机退出登录
     }
     window.location.reload()
   }
@@ -101,7 +103,7 @@ export function AppShell() {
     <div className="app-shell">
       <a className="skip-link" href="#main-content">跳到主要内容</a>
       <aside className="sidebar" aria-label="主导航">
-        <button className="brand" type="button" onClick={() => navigate('/')} aria-label="返回新建项目">
+        <button className="brand" type="button" onClick={() => navigate('/')} aria-label="返回视频总结">
           <span className="brand-mark"><FileText size={19} strokeWidth={2.1} /></span>
           <span>
             <strong>VidSpoiler</strong>
@@ -153,7 +155,7 @@ export function AppShell() {
           <div className="footer-row">
             <div className="privacy-note">
               <span className="status-dot ready" />
-              <span><strong>本地运行</strong><small>内容只存在这台电脑</small></span>
+              <span><strong>本地处理</strong><small>音视频只在本机，文字登录后同步</small></span>
             </div>
           </div>
           {/* 只有真有新版本时才多出这一行提示，平时页脚保持两行结构 */}

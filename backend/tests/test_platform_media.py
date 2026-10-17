@@ -103,7 +103,9 @@ def test_normalize_douyin_short_link_uses_redirect(monkeypatch) -> None:
     monkeypatch.setattr(
         platform_media,
         "_follow_redirect",
-        lambda url: "https://www.douyin.com/video/7679366929526665627?previous_page=app_code_link",
+        lambda url, headers=None: (
+            "https://www.douyin.com/video/7679366929526665627?previous_page=app_code_link"
+        ),
     )
 
     assert normalize_url("https://v.douyin.com/mbD3tCXlUZg", "douyin") == (
@@ -114,7 +116,7 @@ def test_normalize_douyin_short_link_uses_redirect(monkeypatch) -> None:
 def test_normalize_douyin_short_link_falls_back_when_redirect_fails(monkeypatch) -> None:
     """跳转失败时保留原短链，让下载器自己再试一次。"""
 
-    monkeypatch.setattr(platform_media, "_follow_redirect", lambda url: None)
+    monkeypatch.setattr(platform_media, "_follow_redirect", lambda url, headers=None: None)
     url = "https://v.douyin.com/mbD3tCXlUZg"
 
     assert normalize_url(url, "douyin") == url
@@ -228,7 +230,7 @@ def test_resolution_is_reused_by_download(monkeypatch, tmp_path) -> None:
         candidates=["https://cdn.example/v.mp4"],
     )
 
-    def fake_resolve(url: str, cookies_file=None) -> xiaohongshu.XiaohongshuMedia:
+    def fake_resolve(url: str, cookies_file=None, user_agent=None) -> xiaohongshu.XiaohongshuMedia:
         calls.append(url)
         return media
 
@@ -238,7 +240,7 @@ def test_resolution_is_reused_by_download(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
         platform_media.xiaohongshu,
         "_download",
-        lambda url, target: target.write_bytes(b"mp4"),
+        lambda url, target, user_agent=None: target.write_bytes(b"mp4"),
     )
     url = "https://www.xiaohongshu.com/explore/6f0000000000000000000001"
 
@@ -334,7 +336,9 @@ def test_audio_download_takes_the_smallest_stream(monkeypatch, tmp_path) -> None
 
     seen: dict[str, list[str]] = {}
 
-    def fake_run(args, timeout=300, cookies_file=None) -> subprocess.CompletedProcess[str]:
+    def fake_run(
+        args, timeout=300, cookies_file=None, user_agent=None
+    ) -> subprocess.CompletedProcess[str]:
         seen["args"] = list(args)
         (tmp_path / "source.m4a").write_bytes(b"audio")
         return subprocess.CompletedProcess(args, 0, "", "")
@@ -364,7 +368,7 @@ def test_resolution_cache_expires(monkeypatch, tmp_path) -> None:
         candidates=["https://cdn.example/v.mp4"],
     )
 
-    def fake_resolve(url: str, cookies_file=None) -> xiaohongshu.XiaohongshuMedia:
+    def fake_resolve(url: str, cookies_file=None, user_agent=None) -> xiaohongshu.XiaohongshuMedia:
         calls.append(url)
         return media
 
@@ -375,7 +379,7 @@ def test_resolution_cache_expires(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
         platform_media.xiaohongshu,
         "_download",
-        lambda url, target: target.write_bytes(b"mp4"),
+        lambda url, target, user_agent=None: target.write_bytes(b"mp4"),
     )
     url = "https://www.xiaohongshu.com/explore/expired"
 

@@ -1,6 +1,6 @@
 """打包版入口：启动本地服务并常驻系统托盘，不弹终端窗口。
 
-用法：文案工作台.exe [--port 8110] [--no-browser] [--no-tray]
+用法：VidSpoiler.exe [--port 8110] [--no-browser] [--no-tray]
 
 - 打包用 windowed 引导程序（spec 里 console=False），双击后只有托盘图标；
   服务跑在后台线程，主线程留给托盘消息循环（pystray 的 Windows 后端要求主线程）。
@@ -29,7 +29,7 @@ from app.config import settings
 from app.infrastructure.desktop import open_path
 from app.main import app
 
-APP_NAME = "文案工作台"
+APP_NAME = "VidSpoiler"
 DEFAULT_PORT = 8110
 # 常驻托盘期间日志会一直追加，超过这个大小就留一代备份
 MAX_LOG_BYTES = 2 * 1024 * 1024

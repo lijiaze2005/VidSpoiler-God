@@ -12,12 +12,32 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.api.account import require_quota
+from app.api.account import require_login, require_quota
+from app.application import knowledge_tasks
 from app.application.estimate import EstimateBook, estimate_summary_tokens
 from app.application.exporters import export_document, export_document_file, export_summary
+from app.application.knowledge_agent import (
+    ask as ask_knowledge,
+)
+from app.application.knowledge_agent import (
+    build_knowledge_base,
+    estimate_knowledge_tokens,
+)
+from app.application.knowledge_agent import (
+    build_provider as build_knowledge_provider,
+)
+from app.application.memory import (
+    confirm_memory as confirm_agent_memory,
+)
+from app.application.memory import (
+    delete_memory as delete_agent_memory,
+)
+from app.application.memory import (
+    list_memories as list_agent_memories,
+)
 from app.application.pagination import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
@@ -38,6 +58,7 @@ from app.application.services import (
     JobBatchValidationError,
     JobRetryError,
     SummaryDigest,
+    SummaryTargetError,
     apply_body_text,
     auto_format_segments,
     cancel_job_batch,
@@ -46,6 +67,8 @@ from app.application.services import (
     delete_document,
     delete_job_record,
     effective_deepseek_api_key,
+    effective_summary_base_url,
+    effective_summary_model,
     export_documents_bundle,
     find_document_media,
     get_document,
@@ -60,15 +83,21 @@ from app.application.services import (
     polish_document,
     preflight_job_batch,
     read_settings,
+    read_summary_provider,
     replace_segments,
     restore_line_segments,
     resume_job_batch,
-    summary_digests,
+    retry_batch_summary,
     retry_failed_job_batch,
     retry_job,
     serialize_job_batch,
+    summary_digests,
+    summary_endpoint_missing_message,
+    summary_key_missing_message,
+    summary_model_missing_message,
+    summary_provider_label,
     update_settings,
-    verify_deepseek_api_key,
+    verify_summary_api_key,
 )
 from app.application.summary_text import html_to_markdown
 from app.application.sync_service import record_deletion
@@ -77,11 +106,21 @@ from app.domain import EngineUnavailableError, JobStage, JobStatus, ModelNotFoun
 from app.domain.summary_options import options_catalog
 from app.infrastructure.cover_store import cover_path
 from app.infrastructure.credential_store import all_status
-from app.infrastructure.database import get_session
+from app.infrastructure.database import get_session, workspace_key
+from app.infrastructure.deepseek import DeepSeekError
 from app.infrastructure.media import tools_ready
 from app.infrastructure.model_catalog import require_spec
-from app.infrastructure.models import Document, Job, JobBatch, SummaryDocument
+from app.infrastructure.models import (
+    Document,
+    Job,
+    JobBatch,
+    KnowledgeAskTask,
+    SummaryDocument,
+    SummarySource,
+)
+from app.infrastructure.provider_catalog import DEFAULT_PROVIDER_ID, get_provider, list_providers
 from app.schemas import (
+    ApiKeyCheckRead,
     AuthorPage,
     BodyWrite,
     DocumentDetail,
@@ -97,6 +136,14 @@ from app.schemas import (
     JobBatchRead,
     JobCreate,
     JobRead,
+    KnowledgeAnswerRead,
+    KnowledgeAskRequest,
+    KnowledgeCitationRead,
+    KnowledgePreflightRead,
+    KnowledgeSourceRead,
+    KnowledgeStepRead,
+    KnowledgeTaskRead,
+    MemoryItemRead,
     Page,
     PolishRead,
     SegmentsReplace,
@@ -104,8 +151,11 @@ from app.schemas import (
     SummaryContentWrite,
     SummaryDetail,
     SummaryOptionsPayload,
+    SummaryProviderCatalogRead,
+    SummaryProviderRead,
     SummaryRead,
     SummaryRegenerateRequest,
+    SummarySourceRead,
     SummaryStatusRead,
     SummaryTitleWrite,
 )
@@ -119,14 +169,15 @@ ACTIVE_JOB_STATUSES = {JobStatus.QUEUED.value, JobStatus.RUNNING.value}
 
 
 def ensure_summary_ready(session: Session) -> None:
-    """没配 DeepSeek Key 就不让提交：总结是必做步骤，提交了也只会白跑一趟。"""
+    """没配总结用的 Key 就不让提交：总结是必做步骤，提交了也只会白跑一趟。"""
 
-    if effective_deepseek_api_key(session).strip():
-        return
-    raise HTTPException(
-        status_code=400,
-        detail="尚未配置 DeepSeek API Key：请在右上角设置里填写你的 Key（只保存在本机）",
-    )
+    if not effective_deepseek_api_key(session).strip():
+        raise HTTPException(status_code=400, detail=summary_key_missing_message(session))
+    if not effective_summary_base_url(session).strip():
+        # 选了自定义服务商却没填地址：说清楚，别等任务跑起来才失败
+        raise HTTPException(status_code=400, detail=summary_endpoint_missing_message())
+    if not effective_summary_model(session).strip():
+        raise HTTPException(status_code=400, detail=summary_model_missing_message())
 
 
 def validated_model_id(model_id: str | None) -> str | None:
@@ -187,7 +238,10 @@ def enqueue_job(payload: JobCreate, session: SessionDep) -> Job:
     require_quota()
     ensure_summary_ready(session)
     payload.model_id = validated_model_id(payload.model_id)
-    return create_job(session, payload)
+    try:
+        return create_job(session, payload)
+    except SummaryTargetError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/job-batches/preflight", response_model=JobBatchPreflightRead)
@@ -206,9 +260,19 @@ def preflight_batch(payload: JobBatchPreflightRequest, session: SessionDep) -> J
     if not effective_deepseek_api_key(session).strip():
         result.can_submit = False
         result.summary_ready = False
-        result.summary_error = (
-            "尚未配置 DeepSeek API Key：请在右上角设置里填写你的 Key（只保存在本机）"
-        )
+        result.summary_error = summary_key_missing_message(session)
+    if payload.summary_target_id:
+        if payload.summary_mode != "merge":
+            result.can_submit = False
+            result.summary_error = "要并入已有总结时，请把总结方式选为「合并成一篇」"
+        else:
+            target = session.get(SummaryDocument, payload.summary_target_id)
+            if target is None:
+                result.can_submit = False
+                result.summary_error = "要并入的总结稿不存在或已被删除，请重新选择"
+            elif target.status != "ready":
+                result.can_submit = False
+                result.summary_error = "要并入的总结稿还没生成完成，请换一份或稍后再试"
     return result
 
 
@@ -224,6 +288,8 @@ def enqueue_job_batch(payload: JobBatchCreate, session: SessionDep) -> JobBatchD
     try:
         batch = create_job_batch(session, payload)
     except JobBatchValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except SummaryTargetError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except JobBatchIdempotencyConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -307,6 +373,22 @@ def retry_failed_batch(batch_id: str, session: SessionDep) -> JobBatchDetailRead
     return serialize_job_batch(batch, include_jobs=True)
 
 
+@router.post(
+    "/job-batches/{batch_id}/retry-summary",
+    response_model=JobBatchDetailRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def retry_batch_summary_endpoint(batch_id: str, session: SessionDep) -> JobBatchDetailRead:
+    """合并总结失败后只重跑这一步：文案都已经在库里，不会再下载识别一遍。"""
+
+    batch = _job_batch_or_404(session, batch_id)
+    try:
+        batch = retry_batch_summary(session, batch)
+    except JobBatchControlError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return serialize_job_batch(batch, include_jobs=True)
+
+
 @router.post("/jobs/upload", response_model=JobRead, status_code=status.HTTP_201_CREATED)
 async def upload_job(
     session: SessionDep,
@@ -315,6 +397,10 @@ async def upload_job(
     model_id: Annotated[str | None, Form()] = None,
     prefer_subtitle: Annotated[bool, Form()] = True,
     summary_options: Annotated[str | None, Form()] = None,
+    summary_title: Annotated[str | None, Form()] = None,
+    summary_target_id: Annotated[str | None, Form()] = None,
+    summary_output: Annotated[str, Form()] = "new",
+    summary_agent_mode: Annotated[str, Form()] = "standard",
 ) -> Job:
     original_name = file.filename or "media"
     require_quota()
@@ -332,6 +418,10 @@ async def upload_job(
         raise HTTPException(status_code=400, detail="不支持此文件格式")
     if mode not in {"auto", "fast", "accurate"}:
         raise HTTPException(status_code=400, detail="不支持此提取模式")
+    if summary_output not in {"new", "overwrite"}:
+        raise HTTPException(status_code=422, detail="不支持的总结输出方式")
+    if summary_agent_mode not in {"standard", "smart"}:
+        raise HTTPException(status_code=422, detail="不支持的总结生成方式")
 
     settings.inbox_dir.mkdir(parents=True, exist_ok=True)
     safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(original_name).name).strip()
@@ -357,8 +447,15 @@ async def upload_job(
                 model_id=validated_model_id(model_id),
                 prefer_subtitle=prefer_subtitle,
                 summary_options=options_payload,
+                summary_title=summary_title,
+                summary_target_id=summary_target_id,
+                summary_output=summary_output,
+                summary_agent_mode=summary_agent_mode,
             ),
         )
+    except SummaryTargetError as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception:
         destination.unlink(missing_ok=True)
         raise
@@ -874,32 +971,59 @@ def get_settings(session: SessionDep) -> dict[str, object]:
     return read_settings(session)
 
 
+@router.get("/summary-providers", response_model=SummaryProviderCatalogRead)
+def summary_providers() -> SummaryProviderCatalogRead:
+    """总结用的服务商预设：界面拿它渲染下拉，选中后自动带出接口地址与默认模型。"""
+
+    return SummaryProviderCatalogRead(
+        default=DEFAULT_PROVIDER_ID,
+        providers=[
+            SummaryProviderRead(
+                id=spec.id,
+                label=spec.label,
+                base_url=spec.base_url,
+                model=spec.model,
+                key_url=spec.key_url,
+                hint=spec.hint,
+            )
+            for spec in list_providers()
+        ],
+    )
+
+
 @router.patch("/settings")
 def patch_settings(
     payload: SettingPatch,
     session: SessionDep,
 ) -> dict[str, object]:
-    """保存设置。填了新的 DeepSeek Key 时顺手校验一次，把结果一起回给前端。"""
+    """保存设置。填了新的总结 Key 时顺手校验一次，把结果一起回给前端。"""
 
     updated = update_settings(session, payload)
     if payload.deepseek_api_key:
-        logger.info("收到 DeepSeek Key：长度 %s", len(payload.deepseek_api_key.strip()))
-        ok, message = verify_deepseek_api_key(payload.deepseek_api_key.strip())
-        updated["deepseek_key_check"] = {"ok": ok, "message": message}
+        logger.info("收到总结 Key：长度 %s", len(payload.deepseek_api_key.strip()))
+        probe = verify_summary_api_key(session, payload.deepseek_api_key.strip())
+        updated["summary_key_check"] = {
+            "ok": probe.ok,
+            "message": probe.message,
+            "models": list(probe.models),
+        }
     elif payload.deepseek_api_key == "":
-        logger.info("收到清除 DeepSeek Key 的请求")
+        logger.info("收到清除总结 Key 的请求")
     return updated
 
 
-@router.post("/settings/verify-deepseek")
-def verify_deepseek(session: SessionDep) -> dict[str, object]:
-    """校验当前生效的 DeepSeek Key（不传新 Key 时就用它）。"""
+@router.post("/settings/verify-summary", response_model=ApiKeyCheckRead)
+def verify_summary(session: SessionDep) -> ApiKeyCheckRead:
+    """校验当前生效的总结 Key，并顺带把接口报回来的模型清单给前端。"""
 
     key = effective_deepseek_api_key(session).strip()
     if not key:
-        return {"ok": False, "message": "还没有配置 DeepSeek API Key"}
-    ok, message = verify_deepseek_api_key(key)
-    return {"ok": ok, "message": message}
+        return ApiKeyCheckRead(
+            ok=False,
+            message=f"还没有配置 {summary_provider_label(session)} API Key",
+        )
+    probe = verify_summary_api_key(session, key)
+    return ApiKeyCheckRead(ok=probe.ok, message=probe.message, models=list(probe.models))
 
 
 def _jobs_with_remaining(session: Session, jobs: list[Job]) -> list[JobRead]:
@@ -930,15 +1054,22 @@ def summary_status(session: SessionDep) -> SummaryStatusRead:
     """前端据此提示用户「Key 配了没」，没配时给出引导。"""
 
     ready = bool(effective_deepseek_api_key(session).strip())
+    provider_id = read_summary_provider(session)
+    spec = get_provider(provider_id) or get_provider(DEFAULT_PROVIDER_ID)
+    label = spec.label if spec else DEFAULT_PROVIDER_ID
     return SummaryStatusRead(
         ready=ready,
-        model=settings.deepseek_model,
+        model=effective_summary_model(session),
         env_file=str(settings.env_file_path),
         message=(
-            "已配置 DeepSeek，提交后会自动生成总结文档"
+            f"已配置 {label}，提交后会自动生成总结文档"
             if ready
-            else "尚未配置 DeepSeek API Key：请在右上角设置里填写你的 Key（只保存在本机）"
+            else summary_key_missing_message(session)
         ),
+        provider=provider_id,
+        provider_label=label,
+        base_url=effective_summary_base_url(session),
+        key_url=spec.key_url if spec else None,
     )
 
 
@@ -965,6 +1096,211 @@ def retry_summary(job_id: str, session: SessionDep) -> Job:
     return job
 
 
+def _knowledge_task_read(task: KnowledgeAskTask) -> KnowledgeTaskRead:
+    steps = [
+        KnowledgeStepRead.model_validate(item)
+        for item in json.loads(task.steps_json or "[]")
+    ]
+    result = (
+        KnowledgeAnswerRead.model_validate(json.loads(task.result_json))
+        if task.result_json
+        else None
+    )
+    return KnowledgeTaskRead(
+        id=task.id,
+        status=task.status,
+        progress=task.progress,
+        message=task.message,
+        prompt_tokens=task.prompt_tokens or 0,
+        completion_tokens=task.completion_tokens or 0,
+        steps=steps,
+        result=result,
+        error_message=task.error_message,
+        created_at=task.created_at,
+        updated_at=task.updated_at,
+    )
+
+
+@router.post("/knowledge/preflight", response_model=KnowledgePreflightRead)
+def knowledge_preflight(
+    payload: KnowledgeAskRequest, session: SessionDep
+) -> KnowledgePreflightRead:
+    """提问前给一个 token 量级；不调用模型，也不消耗额度。"""
+
+    require_login()
+    if not payload.summary_ids and not payload.links:
+        raise HTTPException(
+            status_code=400, detail="请至少选择一篇总结稿，或输入一条视频链接"
+        )
+    deep = payload.agent_mode == "deep"
+    knowledge_base, missing = build_knowledge_base(
+        session,
+        payload.summary_ids,
+        payload.links,
+        include_visual=deep,
+        include_memory=deep,
+    )
+    if missing:
+        preview = "、".join(item[:80] for item in missing[:5])
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"这些链接还没有提取文案：{preview}。"
+                "请先在工作台提取，或改用已经生成的总结稿"
+            ),
+        )
+    if not knowledge_base.sources or not knowledge_base.chunks:
+        raise HTTPException(status_code=400, detail="选中的素材里没有可检索的内容")
+    estimate = estimate_knowledge_tokens(
+        payload.question,
+        knowledge_base,
+        agent_mode=payload.agent_mode,
+    )
+    return KnowledgePreflightRead(
+        estimated_prompt_tokens=estimate.prompt_tokens,
+        estimated_completion_tokens=estimate.completion_tokens,
+        estimated_low_tokens=estimate.low_tokens,
+        estimated_high_tokens=estimate.high_tokens,
+        estimated_total_tokens=estimate.total_tokens,
+        source_count=len(knowledge_base.sources),
+        word_count=sum(len(chunk.text) for chunk in knowledge_base.chunks),
+    )
+
+
+@router.post(
+    "/knowledge/tasks",
+    response_model=KnowledgeTaskRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def create_knowledge_ask_task(
+    payload: KnowledgeAskRequest, session: SessionDep
+) -> KnowledgeTaskRead:
+    """创建一条知识提问任务；前端轮询进度，不等待长请求。"""
+
+    require_quota()
+    ensure_summary_ready(session)
+    if not payload.summary_ids and not payload.links:
+        raise HTTPException(
+            status_code=400, detail="请至少选择一篇总结稿，或输入一条视频链接"
+        )
+    deep = payload.agent_mode == "deep"
+    knowledge_base, missing = build_knowledge_base(
+        session,
+        payload.summary_ids,
+        payload.links,
+        include_visual=deep,
+        include_memory=deep,
+    )
+    if missing:
+        preview = "、".join(item[:80] for item in missing[:5])
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"这些链接还没有提取文案：{preview}。"
+                "请先在工作台提取，或改用已经生成的总结稿"
+            ),
+        )
+    if not knowledge_base.sources or not knowledge_base.chunks:
+        raise HTTPException(status_code=400, detail="选中的素材里没有可检索的内容")
+
+    task = knowledge_tasks.create_knowledge_task(
+        session,
+        question=payload.question,
+        summary_ids=payload.summary_ids,
+        links=payload.links,
+        agent_mode=payload.agent_mode,
+    )
+    knowledge_tasks.start_knowledge_task(task.id, workspace_key())
+    return _knowledge_task_read(task)
+
+
+@router.get("/knowledge/tasks/{task_id}", response_model=KnowledgeTaskRead)
+def get_knowledge_ask_task(task_id: str, session: SessionDep) -> KnowledgeTaskRead:
+    task = session.get(KnowledgeAskTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="提问任务不存在")
+    return _knowledge_task_read(task)
+
+
+@router.post("/knowledge/ask", response_model=KnowledgeAnswerRead)
+def knowledge_ask(payload: KnowledgeAskRequest, session: SessionDep) -> KnowledgeAnswerRead:
+    """知识询问：只允许在用户选定的总结稿 / 视频文案里检索与作答。"""
+
+    require_quota()
+    ensure_summary_ready(session)
+    if not payload.summary_ids and not payload.links:
+        raise HTTPException(
+            status_code=400, detail="请至少选择一篇总结稿，或输入一条视频链接"
+        )
+    deep = payload.agent_mode == "deep"
+    knowledge_base, missing = build_knowledge_base(
+        session,
+        payload.summary_ids,
+        payload.links,
+        include_visual=deep,
+        include_memory=deep,
+    )
+    if missing:
+        preview = "、".join(item[:80] for item in missing[:5])
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"这些链接还没有提取文案：{preview}。"
+                "请先在工作台提取，或改用已经生成的总结稿"
+            ),
+        )
+    if not knowledge_base.sources or not knowledge_base.chunks:
+        raise HTTPException(status_code=400, detail="选中的素材里没有可检索的内容")
+    try:
+        result = ask_knowledge(
+            build_knowledge_provider(session),
+            payload.question,
+            knowledge_base,
+            agent_mode=payload.agent_mode,
+        )
+    except DeepSeekError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return KnowledgeAnswerRead(
+        answer=result.answer,
+        answer_html=result.answer_html,
+        sources=[
+            KnowledgeSourceRead(
+                id=source.id,
+                kind=source.kind,
+                title=source.title,
+                ref=source.ref,
+                platform=source.platform,
+                source_count=source.source_count,
+                word_count=source.word_count,
+            )
+            for source in result.sources
+        ],
+        citations=[
+            KnowledgeCitationRead(
+                source_id=item.source_id,
+                title=item.title,
+                kind=item.kind,
+                timecode=item.timecode,
+            )
+            for item in result.citations
+        ],
+        conflicts=result.conflicts,
+        review_note=result.review_note,
+        steps=[
+            KnowledgeStepRead(label=step.label, detail=step.detail)
+            for step in result.steps
+        ],
+        prompt_tokens=result.prompt_tokens,
+        completion_tokens=result.completion_tokens,
+        duration_seconds=result.duration_seconds,
+        rounds=result.rounds,
+        agent_mode=result.agent_mode,
+        evidence=result.evidence,
+        memory_used=result.memory_used,
+        fallback_notes=result.fallback_notes,
+    )
+
+
 def _summary_or_404(session: Session, summary_id: str) -> SummaryDocument:
     summary = session.get(SummaryDocument, summary_id)
     if summary is None:
@@ -978,14 +1314,54 @@ def _summary_payload(session: Session, summary: SummaryDocument) -> SummaryDetai
         options = json.loads(summary.options or "{}")
     except ValueError:
         options = {}
-    return SummaryDetail(
-        **SummaryRead.model_validate(summary).model_dump(),
-        content_html=summary.content_html,
-        content_markdown=summary.content_markdown,
-        options=options,
-        document_title=document.title if document else "",
-        platform=document.platform if document else "unknown",
+    try:
+        agent_trace = json.loads(summary.agent_trace or "[]")
+    except ValueError:
+        agent_trace = []
+    try:
+        quality_report = json.loads(summary.quality_report or "{}")
+    except ValueError:
+        quality_report = {}
+    sources: list[SummarySourceRead] = []
+    for link in sorted(summary.sources, key=lambda item: item.position):
+        source = session.get(Document, link.document_id)
+        if source is None:
+            continue
+        sources.append(
+            SummarySourceRead(
+                document_id=source.id,
+                title=source.title,
+                platform=source.platform,
+                duration_seconds=source.duration_seconds,
+                word_count=source.word_count,
+            )
+        )
+    if not sources and document is not None:
+        sources.append(
+            SummarySourceRead(
+                document_id=document.id,
+                title=document.title,
+                platform=document.platform,
+                duration_seconds=document.duration_seconds,
+                word_count=document.word_count,
+            )
+        )
+    payload = SummaryRead.model_validate(summary).model_dump()
+    payload.update(
+        {
+            "content_html": summary.content_html,
+            "content_markdown": summary.content_markdown,
+            "options": options,
+            "document_title": document.title if document else "",
+            "source_title": document.title if document else "",
+            "platform": document.platform if document else "unknown",
+            "sources": sources,
+            "has_previous_version": bool(summary.revisions),
+            "agent_trace": agent_trace if isinstance(agent_trace, list) else [],
+            "quality_report": quality_report if isinstance(quality_report, dict) else {},
+        }
     )
+    return SummaryDetail(**payload)
 
 
 @router.get("/summaries", response_model=Page[SummaryRead])
@@ -993,6 +1369,7 @@ def list_summaries(
     session: SessionDep,
     q: Annotated[str | None, Query(max_length=100)] = None,
     doc_type: Annotated[str | None, Query(max_length=64)] = None,
+    merged: Annotated[bool | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
     cursor: Annotated[str | None, Query(max_length=256)] = None,
 ) -> Page[SummaryRead]:
@@ -1001,6 +1378,17 @@ def list_summaries(
     statement = select(SummaryDocument)
     if doc_type:
         statement = statement.where(SummaryDocument.doc_type == doc_type)
+    if merged is not None:
+        merged_ids = (
+            select(SummarySource.summary_id)
+            .group_by(SummarySource.summary_id)
+            .having(func.count(SummarySource.id) > 1)
+        )
+        statement = statement.where(
+            SummaryDocument.id.in_(merged_ids)
+            if merged
+            else SummaryDocument.id.not_in(merged_ids)
+        )
     if q:
         pattern = f"%{q}%"
         statement = statement.where(
@@ -1020,10 +1408,31 @@ def list_summaries(
         )
     except InvalidCursor as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return Page(
-        items=[SummaryRead.model_validate(row) for row in rows],
-        next_cursor=next_cursor,
+    # 行是「总结稿」，但列表还要说清它来自哪条视频：一次把涉及的文案查出来，
+    # 不要每行再补一次查询。
+    document_ids = {row.document_id for row in rows}
+    documents = (
+        {
+            document.id: document
+            for document in session.scalars(
+                select(Document).where(Document.id.in_(document_ids))
+            )
+        }
+        if document_ids
+        else {}
     )
+    items = []
+    for row in rows:
+        document = documents.get(row.document_id)
+        items.append(
+            SummaryRead.model_validate(row).model_copy(
+                update={
+                    "source_title": document.title if document else "",
+                    "platform": document.platform if document else "unknown",
+                }
+            )
+        )
+    return Page(items=items, next_cursor=next_cursor)
 
 
 @router.get("/summaries/{summary_id}", response_model=SummaryDetail)
@@ -1050,6 +1459,24 @@ def update_summary_title(
 ) -> SummaryDetail:
     summary = _summary_or_404(session, summary_id)
     summary.title = payload.title
+    session.commit()
+    return _summary_payload(session, summary)
+
+
+@router.post("/summaries/{summary_id}/restore", response_model=SummaryDetail)
+def restore_summary_version(summary_id: str, session: SessionDep) -> SummaryDetail:
+    """恢复覆盖式合并前自动留下的那一版。"""
+
+    summary = _summary_or_404(session, summary_id)
+    if not summary.revisions:
+        raise HTTPException(status_code=400, detail="没有可恢复的上一版")
+    revision = summary.revisions[-1]
+    if not revision.content_html.strip() and not revision.content_markdown.strip():
+        raise HTTPException(status_code=400, detail="上一版是空的，无法恢复")
+    summary.title = revision.title or summary.title
+    summary.content_html = revision.content_html
+    summary.content_markdown = revision.content_markdown
+    session.delete(revision)
     session.commit()
     return _summary_payload(session, summary)
 
@@ -1084,6 +1511,11 @@ def regenerate_summary(
     # 重新生成也是一次消耗：按这条视频的时长过额度门
     require_quota(_document_seconds(document))
     ensure_summary_ready(session)
+    source_ids = [
+        link.document_id
+        for link in sorted(summary.sources, key=lambda item: item.position)
+    ]
+    merged = len(source_ids) > 1
     job = Job(
         document_id=document.id,
         platform=document.platform,
@@ -1095,11 +1527,44 @@ def regenerate_summary(
         progress=90,
         message="等待重新生成总结",
         summary_options=json.dumps(payload.summary_options.to_options().as_dict(), ensure_ascii=False),
+        # 合并稿重新生成：把这批素材原样再合成一篇，不会退化成只读第一条视频
+        summary_title=summary.title if merged else None,
+        summary_source_ids=json.dumps(source_ids, ensure_ascii=False) if merged else None,
+        summary_agent_mode=payload.summary_agent_mode,
     )
     session.add(job)
     session.commit()
     session.refresh(job)
     return job
+
+
+@router.get("/memories", response_model=list[MemoryItemRead])
+def get_agent_memories(
+    session: SessionDep,
+    status: Annotated[str | None, Query(max_length=16)] = None,
+    document_id: Annotated[str | None, Query(max_length=36)] = None,
+) -> list[MemoryItemRead]:
+    return [
+        MemoryItemRead.model_validate(item)
+        for item in list_agent_memories(
+            session, status=status, document_id=document_id, limit=200
+        )
+    ]
+
+
+@router.post("/memories/{memory_id}/confirm", response_model=MemoryItemRead)
+def confirm_agent_memory_endpoint(memory_id: str, session: SessionDep) -> MemoryItemRead:
+    item = confirm_agent_memory(session, memory_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="记忆不存在")
+    return MemoryItemRead.model_validate(item)
+
+
+@router.delete("/memories/{memory_id}")
+def delete_agent_memory_endpoint(memory_id: str, session: SessionDep) -> dict[str, object]:
+    if not delete_agent_memory(session, memory_id):
+        raise HTTPException(status_code=404, detail="记忆不存在")
+    return {"id": memory_id, "removed": True}
 
 
 def _attachment(
