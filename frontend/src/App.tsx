@@ -27,6 +27,10 @@ const SummaryEditorPage = lazy(() =>
 // 一闪而过反而像界面卡了一下，看不出是"正在进入"
 const ENTER_MIN_MS = 500
 
+// 后台封号不会向本机推送事件，只能由已登录窗口定期向账号服务确认状态。
+// 10 秒足够及时，同时不会让 Supabase 的 Auth 请求量失控。
+const ACCOUNT_CHECK_MS = 10_000
+
 export default function App() {
   const [account, setAccount] = useState<AccountStatus | null>(null)
   const [enteringWorkbench, setEnteringWorkbench] = useState(false)
@@ -53,6 +57,40 @@ export default function App() {
   useEffect(() => {
     void loadAccount()
   }, [loadAccount])
+
+  // 已登录期间持续确认账号是否仍有效；后台封号或强制下线后回到登录页。
+  useEffect(() => {
+    if (!account?.logged_in) return
+    let active = true
+    let checking = false
+
+    const check = async () => {
+      if (!active || checking || document.visibilityState === 'hidden') return
+      checking = true
+      try {
+        const next = await api.accountStatus()
+        if (active) setAccount(next)
+      } catch {
+        // 短暂断网不能把用户误踢回登录页；下一次轮询或窗口聚焦时再查。
+      } finally {
+        checking = false
+      }
+    }
+
+    const timer = window.setInterval(() => void check(), ACCOUNT_CHECK_MS)
+    const onFocus = () => void check()
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void check()
+    }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [account?.logged_in])
 
   if (!account || enteringWorkbench) {
     return (
