@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { api } from './lib/api'
-import { clearLegacyOfflineMode } from './lib/account'
+import { clearLegacyOfflineMode, shouldWatchAccount } from './lib/account'
 import { AppLoader } from './components/AppLoader'
 import { AppShell } from './components/AppShell'
 import { RouteErrorBoundary } from './components/ErrorBoundary'
@@ -58,9 +58,10 @@ export default function App() {
     void loadAccount()
   }, [loadAccount])
 
-  // 已登录期间持续确认账号是否仍有效；后台封号或强制下线后回到登录页。
+  // 登录后持续确认账号状态，识别封号或强制下线；登录页不再后台轮询。
+  const accountWatchEnabled = shouldWatchAccount(account)
   useEffect(() => {
-    if (!account?.logged_in) return
+    if (!accountWatchEnabled) return
     let active = true
     let checking = false
 
@@ -90,7 +91,7 @@ export default function App() {
       window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [account?.logged_in])
+  }, [accountWatchEnabled])
 
   if (!account || enteringWorkbench) {
     return (
@@ -102,7 +103,7 @@ export default function App() {
 
   // 必须登录：数据按账号分空间，没登录就没有任何账号的内容可看
   if (!account.logged_in) {
-    return <LoginPage account={account} onLoggedIn={enterWorkbench} />
+    return <LoginPage onLoggedIn={enterWorkbench} />
   }
 
   return (

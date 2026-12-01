@@ -23,9 +23,7 @@ from app.infrastructure.supabase_api import (
     normalize_account,
 )
 
-UNREACHABLE_MESSAGE = (
-    "连不上 Supabase（{base}）：请检查网络，或确认 VTW_SUPABASE_URL 填写正确"
-)
+UNREACHABLE_MESSAGE = "账号服务暂时不可用，请检查网络后重试"
 DEFAULT_RESET_PASSWORD = "12345678"
 
 
@@ -39,7 +37,7 @@ def _translate(exc: SupabaseError) -> AccountApiError:
     if exc.code in {"UNREACHABLE", "NOT_CONFIGURED"}:
         return AccountApiError(
             "SERVER_UNREACHABLE",
-            UNREACHABLE_MESSAGE.format(base=settings.supabase_url or "（未配置）")
+            UNREACHABLE_MESSAGE
             if exc.code == "UNREACHABLE"
             else str(exc),
         )

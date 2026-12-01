@@ -2,7 +2,7 @@ import { LoaderCircle, TriangleAlert } from 'lucide-react'
 import { FormEvent, useRef, useState } from 'react'
 
 import { api } from '../lib/api'
-import type { AccountStatus, PasswordResetState } from '../types'
+import type { PasswordResetState } from '../types'
 
 // 登录 / 注册 / 修改密码 / 找回密码：未登录时的第一屏。
 // 账号由本机应用代理到 Supabase（/api/account/*），所以用户只认 8765 这一个地址。
@@ -11,7 +11,6 @@ import type { AccountStatus, PasswordResetState } from '../types'
 type Mode = 'login' | 'register' | 'change' | 'reset'
 
 interface Props {
-  account: AccountStatus
   onLoggedIn: () => void
 }
 
@@ -21,7 +20,7 @@ interface Notice {
   text: string
 }
 
-export function LoginPage({ account, onLoggedIn }: Props) {
+export function LoginPage({ onLoggedIn }: Props) {
   const [mode, setMode] = useState<Mode>('login')
   const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
@@ -158,14 +157,6 @@ export function LoginPage({ account, onLoggedIn }: Props) {
                   返回登录
                 </button>
               </div>
-            )}
-
-            {!account.server_reachable && (
-              <p className="batch-preflight issues" role="alert">
-                <TriangleAlert size={15} /> 连不上 Supabase（{account.server_base_url || '未配置'}）。
-                请检查网络，并在 <code>.env.local</code> 填写 <code>VTW_SUPABASE_URL</code> 与
-                <code>VTW_SUPABASE_ANON_KEY</code>。
-              </p>
             )}
 
             {error && (

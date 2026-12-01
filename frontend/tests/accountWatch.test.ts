@@ -1,17 +1,30 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
 
-const frontendRoot = dirname(dirname(fileURLToPath(import.meta.url)))
-const readSource = (path: string) => readFileSync(join(frontendRoot, path), 'utf8')
+import { shouldWatchAccount } from '../src/lib/account.ts'
 
-test('logged-in window keeps checking whether the account is still active', () => {
-  const app = readSource('src/App.tsx')
+test('does not poll account availability on the login screen', () => {
+  assert.equal(
+    shouldWatchAccount({
+      logged_in: false,
+      phone: '',
+      expires_at: null,
+      server_base_url: 'https://example.supabase.co',
+      server_reachable: false,
+    }),
+    false,
+  )
+})
 
-  assert.match(app, /const ACCOUNT_CHECK_MS = 10_000/)
-  assert.match(app, /window\.setInterval\(\(\) => void check\(\), ACCOUNT_CHECK_MS\)/)
-  assert.match(app, /await api\.accountStatus\(\)/)
-  assert.match(app, /document\.visibilityState === 'visible'/)
+test('keeps checking after login so a ban is detected', () => {
+  assert.equal(
+    shouldWatchAccount({
+      logged_in: true,
+      phone: '13800000000',
+      expires_at: null,
+      server_base_url: 'https://example.supabase.co',
+      server_reachable: true,
+    }),
+    true,
+  )
 })

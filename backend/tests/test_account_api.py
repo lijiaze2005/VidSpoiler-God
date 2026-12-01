@@ -13,6 +13,7 @@ from app.infrastructure.account_store import (
     read_token,
     read_user_id,
 )
+from app.infrastructure.supabase_api import SupabaseError
 from app.main import app
 
 client = TestClient(app)
@@ -109,6 +110,26 @@ def test_login_reports_unreachable_server(monkeypatch):
     )
     assert response.status_code == 503
     assert "连不上" in response.json()["detail"]
+
+
+def test_registration_network_failure_uses_non_technical_message(monkeypatch):
+    class UnreachableClient:
+        def sign_up(self, *_args, **_kwargs):
+            raise SupabaseError("UNREACHABLE", "连接超时")
+
+    monkeypatch.setattr(
+        account_module.account_api, "client_from_settings", UnreachableClient
+    )
+
+    with pytest.raises(AccountApiError) as caught:
+        account_module.account_api.register(
+            phone="13800000031",
+            password="Workbench-2026",
+            password_confirm="Workbench-2026",
+            nickname="",
+        )
+
+    assert str(caught.value) == "账号服务暂时不可用，请检查网络后重试"
 
 
 def test_status_clears_session_when_server_rejects_token(monkeypatch):
