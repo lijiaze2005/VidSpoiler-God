@@ -25,8 +25,8 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 ACCOUNTS_DIR_NAME = "accounts"
-# 没登录时的空间名：不是手机号，也不该有内容
-ANON_KEY = "_anon"
+# 本地单机版固定使用的本地空间名：不区分账号，所有数据都落在这一套库目录里。
+LOCAL_KEY = "_local"
 
 
 def accounts_root() -> Path:
@@ -52,9 +52,9 @@ def current_account_key() -> str | None:
 
 
 def workspace_key() -> str:
-    """当前数据空间的名字：登录了就是手机号。"""
+    """当前数据空间的名字：本地单机版固定为本地空间，不再随登录账号变化。"""
 
-    return current_account_key() or ANON_KEY
+    return LOCAL_KEY
 
 
 def workspace_dir(key: str | None = None) -> Path:

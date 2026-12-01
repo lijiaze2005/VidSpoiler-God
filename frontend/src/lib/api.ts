@@ -2,8 +2,6 @@ import type {
   ApiKeyCheck,
   AgentMemoryItem,
   AppSettings,
-  AccountSession,
-  AccountStatus,
   AuthorPage,
   Connector,
   CredentialStatus,
@@ -23,7 +21,6 @@ import type {
   LoginStatus,
   MergeSummarySettings,
   ModelCatalog,
-  PasswordResetStatus,
   Page,
   PolishedText,
   PromptTemplate,
@@ -320,43 +317,6 @@ export const api = {
       method: 'DELETE',
     }),
   documentPreviewUrl: (id: string) => `/api/documents/${id}/export?format=pdf&inline=1`,
-  /** 账号：登录态、注册、登录、退出、余额（余额要等计费阶段）。 */
-  accountStatus: () => request<AccountStatus>('/api/account'),
-  accountRegister: (payload: {
-    phone: string
-    password: string
-    password_confirm: string
-    nickname?: string
-  }) =>
-    request<AccountSession>('/api/account/register', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  accountLogin: (payload: { phone: string; password: string }) =>
-    request<AccountSession>('/api/account/login', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  /** 忘记密码：提交申请，同时取回进度（等管理员 / 已重置）。 */
-  accountRequestPasswordReset: (payload: { phone: string }) =>
-    request<PasswordResetStatus>('/api/account/password/reset-request', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  /** 登录页自助改密码：手机号 + 原密码，不需要登录态。 */
-  accountChangePassword: (payload: {
-    phone: string
-    old_password: string
-    new_password: string
-    new_password_confirm: string
-  }) =>
-    request<{ detail: string }>('/api/account/password/change', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  accountLogout: () => request<{ logged_in: boolean }>('/api/account/logout', { method: 'POST' }),
-  accountBalance: () =>
-    request<{ balance_seconds: number | null; note: string }>('/api/account/balance'),
   /** 原始音轨的播放地址；未保留时该地址返回 404。 */
   mediaUrl: (id: string) => `/api/documents/${id}/media`,
   /** 来源作品封面图；没有封面时该地址返回 404。 */

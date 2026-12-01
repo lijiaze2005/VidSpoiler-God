@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.infrastructure import account_api
 from app.infrastructure.account_api import AccountApiError
-from app.infrastructure.account_store import clear_session, read_session, read_token, save_session
+from app.infrastructure.account_store import clear_session, read_token, save_session
 from app.infrastructure.database import init_database
 
 logger = logging.getLogger(__name__)
@@ -50,48 +50,21 @@ class PasswordChangePayload(BaseModel):
 
 @router.get("")
 def account_status() -> dict[str, Any]:
-    """本机登录态：界面据此决定是显示登录页还是主界面。"""
+    """本机登录态：本地单机版不做账号体系，恒为已进入主界面。"""
 
-    session = read_session()
-    reachable = account_api.health()
-    if session is None:
-        return {
-            "logged_in": False,
-            "phone": "",
-            "expires_at": None,
-            "server_base_url": settings.supabase_url,
-            "server_reachable": reachable,
-        }
-    token = read_token()
-    logged_in = bool(token) and session.get("server_base_url") == settings.supabase_url
-    if logged_in and reachable:
-        try:
-            account_api.me(token or "")
-        except AccountApiError as exc:
-            if exc.code == "UNAUTHORIZED":
-                # 凭证在服务端已经失效（被踢下线或过期）：本机也清掉，让用户重新登录
-                clear_session()
-                logged_in = False
     return {
-        "logged_in": logged_in,
-        "phone": session.get("phone", ""),
-        "expires_at": session.get("expires_at"),
-        "server_base_url": settings.supabase_url,
-        "server_reachable": reachable,
+        "logged_in": True,
+        "phone": "",
+        "expires_at": None,
+        "server_base_url": "",
+        "server_reachable": False,
     }
 
 
 def require_login() -> str:
-    """提交任务前的登录门。
+    """提交任务前的登录门：本地单机版不校验登录态，直接放行。"""
 
-    只拦「消耗额度的动作」：看本机已有文案、编辑、导出都不受影响——
-    用户已经拿到的东西不该因为没登录就被扣住。
-    """
-
-    token = read_token()
-    if not token:
-        raise HTTPException(status_code=401, detail="请先登录账号，再提交任务")
-    return token
+    return ""
 
 
 # 没开通额度的账号，提示要说到点子上：是「没开通」而不是「出错了」
@@ -99,23 +72,9 @@ QUOTA_MISSING = "这个账号还没开通转写额度，请联系管理员开通
 
 
 def require_quota(estimated_seconds: float = 0.0) -> dict[str, Any]:
-    """转写前的付费门（先按额度模拟）。
+    """转写前的付费门：本地单机版不做额度校验，直接放行。"""
 
-    门立在这里、不在界面上：本机所有消耗算力的入口都得过这一关，和本机有没有
-    文件无关。服务端说了算，封号、未开通、额度用尽三种情况都会在这一步被挡住。
-    """
-
-    token = require_login()
-    try:
-        status = account_api.quota_check(token, estimated_seconds)
-    except AccountApiError as exc:
-        code = 503 if exc.code == "SERVER_UNREACHABLE" else 401
-        raise HTTPException(status_code=code, detail=str(exc)) from exc
-    if not status.get("allowed"):
-        raise HTTPException(
-            status_code=402, detail=str(status.get("reason") or QUOTA_MISSING)
-        )
-    return status
+    return {"allowed": True, "reason": ""}
 
 
 

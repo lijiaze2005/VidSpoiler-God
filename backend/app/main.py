@@ -7,15 +7,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.api.account import router as account_router
 from app.api.credentials import router as credentials_router
 from app.api.models import router as models_router
 from app.api.prompt_templates import router as prompt_templates_router
 from app.api.router import router
-from app.api.sync import router as sync_router
 from app.api.updates import router as updates_router
 from app.application.knowledge_tasks import resume_knowledge_tasks
-from app.application.sync_worker import sync_worker
 from app.application.worker import local_worker
 from app.config import settings
 from app.infrastructure.database import init_database, workspace_key
@@ -55,12 +52,10 @@ async def lifespan(_app: FastAPI):
     if settings.worker_enabled:
         resume_knowledge_tasks(workspace_key())
         local_worker.start()
-        sync_worker.start()
     try:
         yield
     finally:
         if settings.worker_enabled:
-            sync_worker.stop()
             local_worker.stop()
 
 
@@ -82,8 +77,6 @@ app.include_router(router)
 app.include_router(models_router)
 app.include_router(credentials_router)
 app.include_router(updates_router)
-app.include_router(account_router)
-app.include_router(sync_router)
 app.include_router(prompt_templates_router)
 
 def _find_frontend_dist() -> Path | None:

@@ -11,7 +11,7 @@ import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 
 import { api } from '../lib/api'
-import type { AccountStatus, UpdateState } from '../types'
+import type { UpdateState } from '../types'
 
 const navigation = [
   { to: '/', label: '视频总结', icon: Plus },
@@ -29,28 +29,6 @@ export function AppShell() {
   // 版本号来自 /api/health（最稳的一个接口），更新提示来自 /api/updates
   const [version, setVersion] = useState('')
   const [update, setUpdate] = useState<UpdateState | null>(null)
-  const [account, setAccount] = useState<AccountStatus | null>(null)
-
-  // 侧栏底部显示当前账号：登录状态与退出入口都放在显眼处
-  useEffect(() => {
-    api
-      .accountStatus()
-      .then(setAccount)
-      .catch(() => setAccount(null))
-  }, [])
-
-  async function signOut() {
-    try {
-      await api.accountLogout()
-    } catch {
-      // Supabase 不可达也要让本机退出登录
-    }
-    window.location.reload()
-  }
-
-  function goLogin() {
-    window.location.reload()
-  }
 
   // 移动端从长列表切换页面时回到页首，避免新页面从旧滚动位置开始。
   useEffect(() => {
@@ -130,32 +108,10 @@ export function AppShell() {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="sidebar-account">
-            <span className="account-label">账号</span>
-            {account?.logged_in ? (
-              <>
-                <strong>{account.phone}</strong>
-                <div className="account-actions">
-                  <button className="text-button" type="button" onClick={() => void signOut()}>
-                    退出登录
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <strong>未登录</strong>
-                <div className="account-actions">
-                  <button className="text-button" type="button" onClick={goLogin}>
-                    去登录
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
           <div className="footer-row">
             <div className="privacy-note">
               <span className="status-dot ready" />
-              <span><strong>本地处理</strong><small>音视频只在本机，文字登录后同步</small></span>
+              <span><strong>本地处理</strong><small>音视频与文案都只在本机，不上云</small></span>
             </div>
           </div>
           {/* 只有真有新版本时才多出这一行提示，平时页脚保持两行结构 */}

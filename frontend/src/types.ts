@@ -654,29 +654,3 @@ export interface SummaryDetail extends SummaryDocument {
   agent_trace: AgentTraceStep[]
   quality_report: AgentQualityReport
 }
-
-/** 本机登录态：界面据此决定显示登录页还是主界面。 */
-export interface AccountStatus {
-  logged_in: boolean
-  phone: string
-  expires_at: string | null
-  /** 当前账号后端地址；Supabase 改造后是 Supabase URL。 */
-  server_base_url: string
-  /** Supabase 是否可达：不可达时界面要给出可操作的提示。 */
-  server_reachable: boolean
-}
-
-export interface AccountSession {
-  logged_in: boolean
-  phone: string
-  nickname?: string
-  expires_at: string | null
-}
-
-/** 忘记密码的进度：没注册过 / 已提交等管理员 / 管理员已重置。 */
-export type PasswordResetState = 'unknown' | 'requested' | 'done'
-
-export interface PasswordResetStatus {
-  state: PasswordResetState
-  detail: string
-}
