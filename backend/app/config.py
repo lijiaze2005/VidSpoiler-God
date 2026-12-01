@@ -22,7 +22,7 @@ def default_data_dir() -> Path:
 
 class Settings(BaseSettings):
     app_name: str = "VidSpoiler"
-    app_version: str = "0.1.5"
+    app_version: str = "0.3.0"
     data_dir: Path = default_data_dir()
     worker_enabled: bool = True
     # 本地单机版：不做账号门禁，运行中也不再向账号服务端确认状态。
@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     # 版本更新：默认查 GitHub Releases。要换成镜像或自建服务时，用
     # VTW_UPDATE_API_BASE / VTW_UPDATE_REPO 覆盖，不用改代码。
     update_api_base: str = "https://api.github.com"
-    update_repo: str = "splexuan/video-transcript-workbench"
+    update_repo: str = "lijiaze2005/VidSpoiler-God"
     # 自动检查的节流间隔（小时）：每打开一次页面都会问一次版本，靠它避免反复打远程。
     update_check_interval_hours: float = 12.0
     # 精准识别（faster-whisper）运行参数：只在 CPU 上推理，不依赖 CUDA / cuDNN。

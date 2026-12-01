@@ -4,7 +4,7 @@
 
 ## 下载使用
 
-到 [Releases](https://github.com/splexuan/video-transcript-workbench/releases/latest) 下载最新的 `video-transcript-workbench-*-win64.zip`，解压后双击目录里的 `VidSpoiler.exe`。
+到 [Releases](https://github.com/lijiaze2005/VidSpoiler-God/releases/latest) 下载最新的 `video-transcript-workbench-*-win64.zip`，解压后双击目录里的 `VidSpoiler.exe`。
 
 - **免安装**：压缩包内已包含 Python 运行时与 FFmpeg，不需要另外装环境；也不需要管理员权限
 - **首次使用**：到「模型管理」页下载一个语音识别模型（数百 MB 到 1 GB，取决于所选模型，仅需一次）；要提取平台视频的话，再去「平台连接」配置对应平台的登录态
@@ -231,12 +231,12 @@ $env:VTW_FALLBACK_API_BASE = "https://你的网关地址"
 
 版本号只有一个来源：`backend/app/config.py` 的 `app_version`（后端用它做 OpenAPI 版本与 `/api/health` 的返回值，界面显示、发行包文件名也都是它）。发版时把它和 `backend/pyproject.toml`、`frontend/package.json`、`frontend/package-lock.json` 的 `version` 一起改，**四处**保持一致：前三处是手写的，lock 里的两处由 `npm install` 自动同步（构建脚本发现 `package.json` 比 `node_modules` 新时会跑一次 `npm install`，别把这一步产生的改动漏在提交外）。
 
-默认去 GitHub Releases 查最新版本（`https://api.github.com/repos/splexuan/video-transcript-workbench/releases/latest`），只认资产名里带 `win64` 且以 `.zip` 结尾的 Windows 免安装包 —— 也就是 `build.bat` 生成的 `video-transcript-workbench-v<版本>-win64.zip`（见「打包成 exe」）；换成镜像或自建服务时用环境变量覆盖，不用改代码：
+默认去 GitHub Releases 查最新版本（`https://api.github.com/repos/lijiaze2005/VidSpoiler-God/releases/latest`），只认资产名里带 `win64` 且以 `.zip` 结尾的 Windows 免安装包 —— 也就是 `build.bat` 生成的 `video-transcript-workbench-v<版本>-win64.zip`（见「打包成 exe」）；换成镜像或自建服务时用环境变量覆盖，不用改代码：
 
 | 变量 | 默认值 | 作用 |
 | --- | --- | --- |
 | `VTW_UPDATE_API_BASE` | `https://api.github.com` | 更新服务的根地址（GitHub API 或兼容服务） |
-| `VTW_UPDATE_REPO` | `splexuan/video-transcript-workbench` | 仓库全名（`owner/name`） |
+| `VTW_UPDATE_REPO` | `lijiaze2005/VidSpoiler-God` | 仓库全名（`owner/name`） |
 | `VTW_UPDATE_CHECK_INTERVAL_HOURS` | `12` | 自动检查的节流间隔：距上次检查不足这个时长就不再联网 |
 
 行为说明：
